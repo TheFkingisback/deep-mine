@@ -1,0 +1,7 @@
+[Unit]
+Description=Back up the Deep Mine production replica
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /srv/deep-mine-production/backup.sh

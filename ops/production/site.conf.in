@@ -1,0 +1,27 @@
+map $http_upgrade $dm_upgrade { default upgrade; '' close; }
+server {
+    listen VPN_ADDRESS:19003;
+    server_name deep-mine.pontes.uk;
+    allow 10.246.85.1;
+    allow 10.246.85.2;
+    allow 10.246.85.3;
+    deny all;
+    root /srv/deep-mine-release/site;
+    add_header X-Deep-Mine-Origin ORIGIN_NAME always;
+    if ($host != deep-mine.pontes.uk) { return 421; }
+    location = /index.html { expires -1; }
+    location / { try_files $uri $uri/ /index.html; }
+    location /assets/ { expires 1y; try_files $uri =404; }
+    location = /api/health { rewrite ^ /health last; }
+    location ~ ^/(api/|ws$|ready$|health$) {
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $dm_upgrade;
+        proxy_set_header X-Real-IP $http_x_deep_mine_client;
+        proxy_set_header X-Forwarded-For $http_x_deep_mine_client;
+        proxy_next_upstream off;
+        proxy_read_timeout 150s;
+        proxy_pass http://127.0.0.1:19001;
+    }
+}

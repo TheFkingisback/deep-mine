@@ -1,0 +1,50 @@
+name: deep-mine-production
+services:
+  primary:
+    profiles: [writer]
+    image: &pg postgres:16-alpine@sha256:20edbde7749f822887a1a022ad526fde0a47d6b2be9a8364433605cf65099416
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/admin-password
+      POSTGRES_DB: deepmine
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - ./primary:/var/lib/postgresql/data
+      - ./secret/admin-password:/run/admin-password:ro
+    ports: ["10.246.85.1:25433:5432"]
+    restart: unless-stopped
+    networks: [game]
+  standby:
+    profiles: [replica]
+    image: *pg
+    user: postgres
+    entrypoint: [/bin/sh, /opt/standby.sh]
+    environment:
+      PGDATA: /var/lib/postgresql/data/cluster
+      DM_UPSTREAM: 10.246.85.1
+      DM_UPSTREAM_PORT: "25433"
+      DM_PG_NAME: fkb2_production
+    volumes:
+      - ./standby:/var/lib/postgresql/data
+      - ./secret/pgpass:/run/dm-pgpass:ro
+      - ./standby.sh:/opt/standby.sh:ro
+    restart: unless-stopped
+    networks: [game]
+  game:
+    image: ${GAME_IMAGE:?}
+    pull_policy: never
+    env_file: ./secret/game.env
+    ports:
+      - '127.0.0.1:19001:9001'
+      - '${VPN_IP:?}:19002:9001'
+    networks: [game]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9001/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 3
+    restart: unless-stopped
+    stop_grace_period: 15s
+networks:
+  game:
+    ipam:
+      config: [{subnet: 10.246.234.0/28}]

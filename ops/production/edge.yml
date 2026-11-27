@@ -1,0 +1,28 @@
+services:
+  site:
+    image: nginx:alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+    network_mode: host
+    volumes:
+      - ./site.conf:/etc/nginx/conf.d/default.conf:ro
+      - /srv/deep-mine-release/site:/srv/deep-mine-release/site:ro
+    restart: unless-stopped
+  balancer:
+    profiles: [edge]
+    image: ${BALANCER_IMAGE:-haproxy@sha256:7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb}
+    user: "0:0"
+    network_mode: host
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      - ./bridge:/bridge
+    restart: unless-stopped
+  connector:
+    profiles: [edge]
+    image: ${CONNECTOR_IMAGE:-cloudflare/cloudflared@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6}
+    user: "65532:65532"
+    command: [tunnel, --no-autoupdate, --protocol, http2, run, --token-file, /run/tunnel-token]
+    volumes:
+      - ./secret/tunnel-token:/run/tunnel-token:ro
+    networks:
+      game:
+        ipv4_address: 10.246.234.12
+    restart: unless-stopped

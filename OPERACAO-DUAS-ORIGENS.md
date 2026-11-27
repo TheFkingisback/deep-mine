@@ -1,5 +1,32 @@
 # Deep Mine nas duas origens
 
+## Produção em 27/11/2026
+
+O primário de produção está na **FKB1**. A **FKB2** mantém a réplica física `fkb2_production`. As ações confirmadas esperam a aplicação remota no PostgreSQL. Os três servidores de jogo usam esse banco pela rede privada do Deep Mine. A Edu pode sair sem remover uma cópia necessária ao quórum. Se uma das duas FKBs perder seu banco, as escritas dependem da recuperação da réplica ou da promoção com recomposição da redundância.
+
+As quatro tabelas do banco legado, incluindo as 13 contas, foram comparadas por conteúdo antes da virada. As senhas foram preservadas. A troca da chave de assinatura exige novo login para quem tinha uma sessão anterior. A FKB2 executa `deep-mine-backup.timer` a cada hora e conserva os dumps por 14 dias em `/var/backups/deep-mine-production`. Um dump dessas contas foi restaurado e conferido em outro PostgreSQL na FKB2, isolado da rede.
+
+A entrada usa um Cloudflare Tunnel com um conector na FKB1 e outro na FKB2. Cada conector alcança o HAProxy da própria VPS por TCP na ponte Docker do projeto. O HAProxy aceita essa conexão somente do IP do conector, confere o hostname e distribui as conexões entre as três aplicações em round-robin. As sondas consultam `/ready` de cada origem a cada dois segundos. A Edu participa como servidor do jogo. Os conectores, os balanceadores, o primário, a réplica e o backup horário ficam nas FKBs.
+
+No aceite público, um jogador abriu uma sala pela Edu, fez um movimento e desconectou. A operação drenou a Edu nos dois balanceadores e pausou somente o seu contêiner de jogo. As duas FKBs responderam pelo domínio público. O jogador retomou pela FKB2 com o mesmo identificador, sala e sequência, reenviou a última ação e recebeu a confirmação de uma nova consulta de mundo. A Edu voltou ao conjunto após o teste. Outro ensaio comparou o recibo reenviado com o original após reconexão. O teste de protocolo pode ser repetido com `node server/tests/production-smoke.mjs complete`.
+
+Para o desligamento programado da Edu, remova a origem `edu` da admissão nos dois HAProxys e aguarde que o contador `connections` da aplicação na Edu chegue a zero. A configuração persistente está em `/srv/deep-mine-production/haproxy.cfg`. Para a retirada definitiva, remova a linha `server edu` nas duas FKBs, valide a configuração com `haproxy -c` e atualize um balanceador por vez. Retire o peer WireGuard da Edu da interface e da configuração persistente das FKBs após o aceite. Outros serviços da Edu têm seus próprios procedimentos de migração.
+
+O diretório de produção nas três VPSs é `/srv/deep-mine-production`. As composições e unidades de inicialização estão em `ops/production`. Para conferir os serviços e as origens que estão atendendo, use:
+
+```sh
+cd /srv/deep-mine-production
+docker compose -f compose.yml -f edge.yml ps
+curl -si https://deep-mine.pontes.uk/ready
+```
+
+Na FKB1, a consulta abaixo deve mostrar `fkb2_production` em `streaming` e `sync`.
+
+```sh
+docker compose exec -T primary psql -U postgres -d deepmine -c \
+  "select application_name, state, sync_state, pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn) as bytes_atras from pg_stat_replication"
+```
+
 ## O que roda em cada máquina
 
 A FKB1 e a FKB2 executam a mesma imagem de jogo e servem os mesmos arquivos estáticos no ambiente privado. Cada WebSocket pode entrar por qualquer origem preparada. O PostgreSQL primário serializa os comandos de uma sala pelo bloqueio da linha da sala. Cada operação grava blocos, itens, saldo e recibo na mesma transação. A transação também grava os eventos na tabela de entrega. Uma conexão separada publica os eventos em ordem pelo PostgreSQL e confirma sua remoção da fila. O cliente continua recebendo o recibo somente depois que a réplica aplicou a ação. Uma sessão que já recebeu uma revisão ignora sua repetição. Ao perder a conexão de notificações, a origem pede reconexão para reconstruir a tela.
@@ -53,7 +80,7 @@ Na verificação final, 14 conexões simultâneas alcançaram o banco privado pe
 
 O contrato das ações confirmadas é RPO zero enquanto sobreviver uma cópia que aplicou a transação. No teste de perda da resposta, a ação reenviada devolveu o recibo já gravado. No teste de pausa da aplicação do WAL, o cliente só recebeu a confirmação depois da retomada da réplica. Os percentis medem o percurso completo desde a bancada, por HTTPS e WebSocket privados. Na amostra de 12 jogadores em grupo, 5% das confirmações levaram cerca de 0,8 s ou mais. A capacidade acima dessa carga e a latência aceitável para os jogadores em produção ainda não foram estabelecidas.
 
-O backup real validado com a versão final ficou na Edu em `/var/backups/deep-mine/deep-mine-20261127T121528Z-TrTJcszn.dump`, com checksum e acesso reservado ao administrador. A restauração externa do exercício usa dados sintéticos. Antes de replicar as contas reais entre as regiões, falta confirmar que as FKBs podem armazená-las e escolher o primário de produção.
+No ensaio anterior à migração, o backup real validado ficou na Edu em `/var/backups/deep-mine/deep-mine-20261127T121528Z-TrTJcszn.dump`, com checksum e acesso reservado ao administrador. A restauração externa desse primeiro exercício usou dados sintéticos.
 
 ## Configuração da publicação
 

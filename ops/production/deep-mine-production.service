@@ -1,0 +1,18 @@
+[Unit]
+Description=Deep Mine production services
+Requires=docker.service wg-quick@dmprod0.service
+After=docker.service wg-quick@dmprod0.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/srv/deep-mine-production
+EnvironmentFile=/srv/deep-mine-production/roles.env
+ExecStart=/usr/bin/docker compose -f compose.yml -f edge.yml up -d --wait --wait-timeout 120
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target
