@@ -15,7 +15,7 @@ const options = {
 export const pool = new pg.Pool({ ...options, max: 16 });
 pool.on('error', (err) => console.error('[database]', err.message));
 
-async function writable(db: PoolClient) {
+async function writable(db: Pick<PoolClient, 'query'>) {
   const {
     rows: [r],
   } = await db.query('SELECT dm_can_write($1) AS ok', [requireSyncReplica]);
@@ -24,17 +24,15 @@ async function writable(db: PoolClient) {
 
 export async function ready() {
   if (!listening) return false;
-  const db = await pool.connect();
-  try {
-    return await writable(db);
-  } finally {
-    db.release();
-  }
+  return writable(pool);
 }
 
 export async function transaction<T>(operation: (db: PoolClient) => Promise<T>): Promise<T> {
   const db = await pool.connect();
   let broken = false;
+  // pg also emits a socket error on a checked-out client. The pool handles idle clients.
+  const connectionFailed = () => { broken = true; };
+  db.on('error', connectionFailed);
   try {
     const durability = requireSyncReplica ? 'remote_apply' : 'on';
     await db.query(`BEGIN; SET LOCAL synchronous_commit='${durability}'; SET LOCAL lock_timeout='4s'; SET LOCAL deepmine.defer_events='on'`);
@@ -51,6 +49,7 @@ export async function transaction<T>(operation: (db: PoolClient) => Promise<T>):
     throw err;
   } finally {
     db.release(broken);
+    db.off('error', connectionFailed);
   }
 }
 

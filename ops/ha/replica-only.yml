@@ -1,0 +1,3 @@
+tags:
+  nofailover: true
+  nosync: false

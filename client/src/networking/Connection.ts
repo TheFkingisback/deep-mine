@@ -150,7 +150,12 @@ export class Connection {
           this.onReconnectFailed?.();
           return;
         }
-        const delay = Math.min(15000, 500 * 2 ** Math.min(5, this.attempts++)) + Math.random() * 300;
+        // An active player should retry promptly while the cluster elects a new primary.
+        // Back off further during a prolonged outage and stagger reconnecting browsers.
+        const attempt = this.attempts++;
+        const limit = attempt < 12 ? 3000 : 15000;
+        const backoff = Math.min(limit, 500 * 2 ** Math.min(5, attempt));
+        const delay = backoff + Math.random() * Math.min(1000, backoff / 2);
         this.onReconnecting?.(this.attempts, Infinity);
         this.timer = setTimeout(() => this.connect().catch(() => {}), delay);
       };

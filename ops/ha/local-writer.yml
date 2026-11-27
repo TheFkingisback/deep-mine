@@ -1,0 +1,17 @@
+services:
+  writer:
+    image: haproxy@sha256:7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb
+    environment:
+      DM_FKB1_DB: ${DM_FKB1_IP:?}:25434
+      DM_FKB2_DB: ${DM_FKB2_IP:?}:25434
+      DM_PATRONI_PORT: '25435'
+    volumes: [./writer.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro]
+    networks:
+      game:
+        aliases: [dm-ha-writer]
+        ipv4_address: 10.246.234.11
+    restart: unless-stopped
+networks:
+  game:
+    external: true
+    name: deep-mine-production_game

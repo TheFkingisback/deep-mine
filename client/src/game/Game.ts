@@ -86,7 +86,7 @@ export class Game {
     console.log('✅ Deep Mine initialized');
   }
 
-  private connectionNotice(text?:string, reset=false): void {
+  private connectionNotice(text?:string, action?: { label: string; run: () => void }): void {
     document.getElementById('game-connection-status')?.remove();
     if (!text) return;
     const notice=document.createElement('div');
@@ -95,10 +95,10 @@ export class Game {
     Object.assign(notice.style,{position:'fixed',inset:'0',zIndex:'40',background:'#181523ea',
       color:'white',display:'grid',placeContent:'center',gap:'1rem',textAlign:'center'});
     notice.textContent=text;
-    if (reset) {
+    if (action) {
       const button=document.createElement('button');
-      button.textContent='Return to lobby';
-      button.onclick=()=>window.location.reload();
+      button.textContent=action.label;
+      button.onclick=action.run;
       notice.appendChild(button);
     }
     document.body.appendChild(notice);
@@ -119,9 +119,16 @@ export class Game {
       }
       const returning = sessionStorage.getItem('deepmine_room_v1') !== null;
       this.connection = new Connection(wsUrl);
+      let playOffline: (() => void) | undefined;
+      const showRetry = () => this.connectionNotice(
+        playOffline ? 'Connecting to the online game…' : 'Reconnecting to your game…',
+        playOffline ? { label: 'Play offline', run: playOffline } : undefined,
+      );
       this.connection.onConnect=()=>this.connectionNotice();
-      this.connection.onReconnecting=()=>this.connectionNotice('Reconnecting to your game…');
-      this.connection.onReconnectFailed=()=>this.connectionNotice('This session expired or was opened elsewhere.', true);
+      this.connection.onReconnecting=showRetry;
+      this.connection.onReconnectFailed=()=>this.connectionNotice('This session expired or was opened elsewhere.', {
+        label: 'Return to lobby', run: () => window.location.reload(),
+      });
       this.messageHandler = new MessageHandler(this.connection);
       this.messageHandler.on('session_resumed', ({match}) => {
         if (match) void this.onMatchFound(match);
@@ -136,9 +143,24 @@ export class Game {
       try {
         await this.connection.connect();
       } catch (err) {
-        if (!returning) throw err;
-        await new Promise<void>(resolve => {
-          this.connection!.onConnect=()=>{ this.connectionNotice(); resolve(); };
+        if (!returning && !navigator.onLine) throw err;
+        await new Promise<void>((resolve, reject) => {
+          let deadline: ReturnType<typeof setTimeout> | undefined;
+          if (!returning) {
+            playOffline = () => {
+              clearTimeout(deadline);
+              playOffline = undefined;
+              reject(err);
+            };
+            deadline = setTimeout(playOffline, 60000);
+            showRetry();
+          }
+          this.connection!.onConnect = () => {
+            clearTimeout(deadline);
+            playOffline = undefined;
+            this.connectionNotice();
+            resolve();
+          };
         });
       }
       console.log('🌐 Connected to server');

@@ -1,0 +1,18 @@
+[Unit]
+Description=Deep Mine private database and failover services
+Requires=docker.service wg-quick@dmprod0.service
+Wants=network-online.target
+After=docker.service wg-quick@dmprod0.service network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/srv/deep-mine-production/ha
+EnvironmentFile=/srv/deep-mine-production/ha/services.env
+ExecStart=/usr/bin/docker compose up -d
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

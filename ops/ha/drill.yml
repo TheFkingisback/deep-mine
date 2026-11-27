@@ -1,0 +1,120 @@
+# Local, disposable fixture. Only the simulated public game entry binds to loopback.
+x-voter: &voter
+  image: gcr.io/etcd-development/etcd:v3.6.15@sha256:5ed4e32061aa061f970d6500629213e8579ef17571dcf9789074966acb9afad1
+  entrypoint: [/usr/local/bin/etcd]
+x-vote-env: &vote-env
+  ETCD_DATA_DIR: /etcd-data
+  ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+  ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+  ETCD_INITIAL_CLUSTER: fkb1=http://vote-fkb1:2380,fkb2=http://vote-fkb2:2380,witness=http://vote-witness:2380
+  ETCD_INITIAL_CLUSTER_TOKEN: ${DM_DRILL_ID:?}
+  ETCD_LOG_LEVEL: warn
+x-pg: &pg
+  image: deep-mine:patroni-4.1.5
+  init: true
+x-pg-env: &pg-env
+  PATRONI_ETCD3_HOSTS: vote-fkb1:2379,vote-fkb2:2379,vote-witness:2379
+  PATRONI_SUPERUSER_PASSWORD: ${DM_DRILL_ADMIN:?}
+  PATRONI_REPLICATION_PASSWORD: ${DM_DRILL_REPLICATION:?}
+  PATRONI_RESTAPI_USERNAME: operator
+  PATRONI_RESTAPI_PASSWORD: ${DM_DRILL_ADMIN:?}
+x-writer: &writer
+  image: haproxy@sha256:7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb
+  environment:
+    DM_FKB1_DB: db-fkb1:5432
+    DM_FKB2_DB: db-fkb2:5432
+    DM_PATRONI_PORT: "8008"
+  volumes: [./writer.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro]
+x-game-env: &game-env
+  NODE_ENV: production
+  JWT_SECRET: ${DM_DRILL_JWT:?}
+  ALLOWED_ORIGINS: http://drill.invalid
+  REQUIRE_SYNC_REPLICA: "true"
+services:
+  vote-fkb1:
+    <<: *voter
+    networks: [default, fkb1]
+    volumes: [vote-fkb1:/etcd-data]
+    environment:
+      <<: *vote-env
+      ETCD_NAME: fkb1
+      ETCD_ADVERTISE_CLIENT_URLS: http://vote-fkb1:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://vote-fkb1:2380
+  vote-fkb2:
+    <<: *voter
+    networks: [default, fkb2]
+    volumes: [vote-fkb2:/etcd-data]
+    environment:
+      <<: *vote-env
+      ETCD_NAME: fkb2
+      ETCD_ADVERTISE_CLIENT_URLS: http://vote-fkb2:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://vote-fkb2:2380
+  vote-witness:
+    <<: *voter
+    volumes: [vote-witness:/etcd-data]
+    environment:
+      <<: *vote-env
+      ETCD_NAME: witness
+      ETCD_ADVERTISE_CLIENT_URLS: http://vote-witness:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://vote-witness:2380
+  db-fkb1:
+    <<: *pg
+    networks: [default, fkb1]
+    volumes: [db-fkb1:/var/lib/postgresql/data]
+    environment:
+      <<: *pg-env
+      PATRONI_NAME: fkb1
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: db-fkb1:5432
+      PATRONI_RESTAPI_CONNECT_ADDRESS: db-fkb1:8008
+  db-fkb2:
+    <<: *pg
+    networks: [default, fkb2]
+    volumes: [db-fkb2:/var/lib/postgresql/data]
+    environment:
+      <<: *pg-env
+      PATRONI_NAME: fkb2
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: db-fkb2:5432
+      PATRONI_RESTAPI_CONNECT_ADDRESS: db-fkb2:8008
+  db-copy:
+    <<: *pg
+    profiles: [third-copy]
+    volumes:
+      - db-copy:/var/lib/postgresql/data
+      - ./replica-only.yml:/etc/deep-mine/replica-only.yml:ro
+    environment:
+      <<: *pg-env
+      PATRONI_NAME: copy
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: db-copy:5432
+      PATRONI_RESTAPI_CONNECT_ADDRESS: db-copy:8008
+  writer-fkb1: *writer
+  writer-fkb2: *writer
+  game-fkb1:
+    image: deep-mine:ha-drill
+    environment:
+      <<: *game-env
+      DATABASE_URL: postgresql://dm_game:${DM_DRILL_GAME:?}@writer-fkb1:5432/deepmine
+  game-fkb2:
+    image: deep-mine:ha-drill
+    environment:
+      <<: *game-env
+      DATABASE_URL: postgresql://dm_game:${DM_DRILL_GAME:?}@writer-fkb2:5432/deepmine
+  ingress:
+    image: haproxy@sha256:7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb
+    volumes: [./drill-ingress.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro]
+    ports: ['127.0.0.1::8080']
+    networks: [default, browser]
+  static:
+    image: nginx:alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+    volumes: [../../client/dist:/usr/share/nginx/html:ro]
+networks:
+  default: {internal: true}
+  fkb1: {internal: true}
+  fkb2: {internal: true}
+  browser: {}
+volumes:
+  vote-fkb1: {}
+  vote-fkb2: {}
+  vote-witness: {}
+  db-fkb1: {}
+  db-fkb2: {}
+  db-copy: {}

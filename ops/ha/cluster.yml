@@ -1,0 +1,51 @@
+name: deep-mine-ha
+services:
+  vote:
+    image: gcr.io/etcd-development/etcd:v3.6.15@sha256:5ed4e32061aa061f970d6500629213e8579ef17571dcf9789074966acb9afad1
+    entrypoint: [/usr/local/bin/etcd]
+    user: '65532:65532'
+    network_mode: host
+    environment:
+      ETCD_NAME: ${DM_VOTER:?}
+      ETCD_DATA_DIR: /etcd-data
+      ETCD_LISTEN_CLIENT_URLS: https://${DM_VPN_IP:?}:25379
+      ETCD_ADVERTISE_CLIENT_URLS: https://${DM_VPN_IP:?}:25379
+      ETCD_LISTEN_PEER_URLS: https://${DM_VPN_IP:?}:25380
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: https://${DM_VPN_IP:?}:25380
+      ETCD_INITIAL_CLUSTER: ${DM_ETCD_INITIAL_CLUSTER:?}
+      ETCD_INITIAL_CLUSTER_STATE: ${DM_ETCD_INITIAL_STATE:-new}
+      ETCD_INITIAL_CLUSTER_TOKEN: ${DM_CLUSTER_TOKEN:?}
+      ETCD_HEARTBEAT_INTERVAL: '250'
+      ETCD_ELECTION_TIMEOUT: '2500'
+      ETCD_CLIENT_CERT_AUTH: 'true'
+      ETCD_TRUSTED_CA_FILE: /tls/ca.pem
+      ETCD_CERT_FILE: /tls/member.pem
+      ETCD_KEY_FILE: /tls/member.key
+      ETCD_PEER_CLIENT_CERT_AUTH: 'true'
+      ETCD_PEER_TRUSTED_CA_FILE: /tls/ca.pem
+      ETCD_PEER_CERT_FILE: /tls/member.pem
+      ETCD_PEER_KEY_FILE: /tls/member.key
+    volumes: [./vote-data:/etcd-data, ./secret/vote-tls:/tls:ro]
+    restart: unless-stopped
+  database:
+    profiles: [database]
+    image: deep-mine:patroni-4.1.5
+    pull_policy: never
+    init: true
+    network_mode: host
+    environment:
+      PATRONI_NAME: ${DM_VOTER:?}
+      PATRONI_POSTGRESQL_LISTEN: ${DM_VPN_IP:?}:25434
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: ${DM_VPN_IP:?}:25434
+      PATRONI_RESTAPI_LISTEN: ${DM_VPN_IP:?}:25435
+      PATRONI_RESTAPI_CONNECT_ADDRESS: ${DM_VPN_IP:?}:25435
+      PATRONI_ETCD3_HOSTS: ${DM_ETCD_HOSTS:?}
+      PATRONI_ETCD3_PROTOCOL: https
+      PATRONI_ETCD3_CACERT: /tls/ca.pem
+      PATRONI_ETCD3_CERT: /tls/client.pem
+      PATRONI_ETCD3_KEY: /tls/client.key
+    volumes:
+      - ./database-data:/var/lib/postgresql/data
+      - ./secret/database-tls:/tls:ro
+      - ./secret/node.yml:/etc/deep-mine/zz-node.yml:ro
+    restart: unless-stopped

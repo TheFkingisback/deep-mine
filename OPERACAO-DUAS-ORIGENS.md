@@ -29,6 +29,28 @@ docker compose exec -T primary psql -U postgres -d deepmine -c \
   "select application_name, state, sync_state, pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn) as bytes_atras from pg_stat_replication"
 ```
 
+## Preparação da troca automática em 27/11/2026
+
+As duas origens públicas receberam a correção de desconexões PostgreSQL e o cliente com novas tentativas de reconexão. Cada origem saiu do balanceador antes da atualização e voltou após passar na sonda. As duas estavam sem jogadores conectados no momento da troca. Os arquivos antigos do navegador foram preservados para abas já abertas. Uma aba Chromium no domínio público perdeu apenas seu próprio WebSocket e retomou pela outra origem, da FKB2 para a FKB1, em 2,32 segundos. Permaneceram a sala, o jogador e a posição no jogo.
+
+O ensaio local de perda de máquina usou o cliente do jogo, dois processos de jogo, bancos físicos PostgreSQL, dois proxies de escrita e três votos etcd. Um movimento foi confirmado pelo banco e o teste reteve seu recibo antes de interromper o nó. A aba reconheceu o mesmo recibo no retorno, conservou a revisão do mundo e confirmou uma ação nova. As medidas abaixo vão do início da interrupção até essa nova confirmação.
+
+| Falha simulada | Terceira máquina com voto e dados | Terceira máquina apenas com voto |
+| --- | ---: | ---: |
+| Perda da FKB2 enquanto réplica | 2,65 s | 10,39 s |
+| Perda da FKB1 enquanto primária | 28,57 s | 30,23 s |
+| Perda da FKB2 depois de assumir como primária | 26,96 s | 29,86 s |
+
+O ensaio também separou o antigo primário da maioria dos votos. Ele deixou de aceitar escrita e retornou como réplica síncrona. No modo de duas cópias, o teste perdeu a última FKB atualizada antes que a outra recebesse uma jogada. A réplica desatualizada recusou a promoção e a jogada reapareceu com o retorno do disco atualizado. Um visitante novo conseguiu entrar no jogo online depois da falha da primeira tentativa de conexão.
+
+As duas VPSs já têm o grupo privado de preparação em `/srv/deep-mine-production/ha`. Os dois membros do etcd validaram um ao outro por TLS na malha WireGuard. Na FKB1, o firewall permite essas portas ao endereço privado da FKB2. O proxy do banco tem uma regra separada para seu endereço na ponte do jogo.
+
+No novo grupo físico, a FKB1 é a primária e a FKB2 aparece em `streaming/sync`. As duas usam checksums, `wal_log_hints=on` e `synchronous_commit=remote_apply`. Os dois proxies privados alcançaram o mesmo primário a partir da rede do jogo. A unidade `deep-mine-ha.service` foi habilitada e iniciada nas duas VPSs.
+
+O backup de produção `deep-mine-20261127T163948Z.dump` foi restaurado em um banco temporário do novo grupo e, separadamente, em um PostgreSQL sem rede na FKB2. As nove tabelas, incluindo as 13 contas, conferiram por conteúdo nas duas FKBs antes e depois da migração de esquema. Os bancos de teste foram removidos. O comprovante está em `ha/last-restore.json` nas duas VPSs.
+
+A aplicação pública continua usando a FKB1 com a exigência da réplica na FKB2. Para ativar a troca automática ainda é necessário colocar o terceiro voto fora das duas FKBs, selecionar a política de cópias e virar a conexão pública. Os detalhes de instalação e os comandos do ensaio estão no [procedimento de failover](ops/ha/README.md).
+
 ## Ambiente privado usado nos ensaios anteriores
 
 A bancada sintética foi desligada nas três VPSs após a retirada da Edu. As seções seguintes registram a configuração e os resultados desses ensaios.

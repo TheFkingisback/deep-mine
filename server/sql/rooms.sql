@@ -77,7 +77,12 @@ LANGUAGE sql AS $$
   SELECT NOT pg_is_in_recovery()
     AND current_setting('transaction_read_only') = 'off'
     AND to_regclass('dm_sessions') IS NOT NULL AND to_regclass('"User"') IS NOT NULL
-    AND (NOT require_replica OR (current_setting('synchronous_standby_names') <> '' AND EXISTS (
+    -- Patroni removes ineligible promotion candidates before releasing synchronous commits.
+    -- A legacy primary with no configured standby must still refuse writes.
+    AND (NOT require_replica OR
+      (current_setting('deepmine.patroni_managed', true) IS NOT DISTINCT FROM 'on'
+       AND current_setting('synchronous_standby_names') = '') OR
+      (current_setting('synchronous_standby_names') <> '' AND EXISTS (
       SELECT FROM pg_stat_replication WHERE state='streaming' AND sync_state IN ('sync','quorum')
         AND replay_lsn IS NOT NULL AND pg_wal_lsn_diff(pg_current_wal_lsn(),replay_lsn) <= 16777216
     )))
