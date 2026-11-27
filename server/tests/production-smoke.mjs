@@ -23,6 +23,10 @@ async function session() {
   });
   socket.on('message', (raw) => frames.push(JSON.parse(raw)));
   await once(socket, 'open');
+  if (!localPort && !canary && !['fkb1', 'fkb2'].includes(server)) {
+    socket.terminate();
+    throw new Error(`Unexpected public game origin: ${server ?? 'missing origin header'}`);
+  }
   async function next(predicate) {
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline && socket.readyState === WebSocket.OPEN) {

@@ -4,7 +4,6 @@ server {
     server_name deep-mine.pontes.uk;
     allow 10.246.85.1;
     allow 10.246.85.2;
-    allow 10.246.85.3;
     deny all;
     root /srv/deep-mine-release/site;
     add_header X-Deep-Mine-Origin ORIGIN_NAME always;

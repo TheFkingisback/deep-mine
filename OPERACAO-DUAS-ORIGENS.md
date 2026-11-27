@@ -2,17 +2,19 @@
 
 ## Produção em 27/11/2026
 
-O primário de produção está na **FKB1**. A **FKB2** mantém a réplica física `fkb2_production`. As ações confirmadas esperam a aplicação remota no PostgreSQL. Os três servidores de jogo usam esse banco pela rede privada do Deep Mine. A Edu pode sair sem remover uma cópia necessária ao quórum. Se uma das duas FKBs perder seu banco, as escritas dependem da recuperação da réplica ou da promoção com recomposição da redundância.
+O jogo atende pela **FKB1 e pela FKB2**. O primário do PostgreSQL está na FKB1. A FKB2 mantém a réplica física `fkb2_production`. Uma ação é confirmada depois de a réplica aplicá-la. Se o banco de uma das FKBs ficar indisponível, novas gravações aguardam a recuperação da réplica ou a promoção com recomposição da redundância.
 
 As quatro tabelas do banco legado, incluindo as 13 contas, foram comparadas por conteúdo antes da virada. As senhas foram preservadas. A troca da chave de assinatura exige novo login para quem tinha uma sessão anterior. A FKB2 executa `deep-mine-backup.timer` a cada hora e conserva os dumps por 14 dias em `/var/backups/deep-mine-production`. Um dump dessas contas foi restaurado e conferido em outro PostgreSQL na FKB2, isolado da rede.
 
-A entrada usa um Cloudflare Tunnel com um conector na FKB1 e outro na FKB2. Cada conector alcança o HAProxy da própria VPS por TCP na ponte Docker do projeto. O HAProxy aceita essa conexão somente do IP do conector, confere o hostname e distribui as conexões entre as três aplicações em round-robin. As sondas consultam `/ready` de cada origem a cada dois segundos. A Edu participa como servidor do jogo. Os conectores, os balanceadores, o primário, a réplica e o backup horário ficam nas FKBs.
+A entrada usa um Cloudflare Tunnel com um conector em cada FKB. Cada conector alcança o HAProxy da própria VPS por TCP na ponte Docker do projeto. O HAProxy confere o IP do conector e o hostname e distribui novas conexões entre as duas FKBs em round-robin. As sondas consultam `/ready` a cada dois segundos. O cabeçalho `X-Deep-Mine-Origin` identifica a origem que atendeu cada requisição.
 
-No aceite público, um jogador abriu uma sala pela Edu, fez um movimento e desconectou. A operação drenou a Edu nos dois balanceadores e pausou somente o seu contêiner de jogo. As duas FKBs responderam pelo domínio público. O jogador retomou pela FKB2 com o mesmo identificador, sala e sequência, reenviou a última ação e recebeu a confirmação de uma nova consulta de mundo. A Edu voltou ao conjunto após o teste. Outro ensaio comparou o recibo reenviado com o original após reconexão. O teste de protocolo pode ser repetido com `node server/tests/production-smoke.mjs complete`.
+Antes da retirada, uma partida aberta pela Edu retomou na FKB2 com o processo do jogo na Edu pausado. Para repetir o teste na produção atual, execute `node server/tests/production-smoke.mjs complete`. Ele abre uma sala de convidado pelo domínio público, confirma um movimento, reconecta e compara a sala, o jogador e o recibo. Também confere a origem das duas conexões.
 
-Para o desligamento programado da Edu, remova a origem `edu` da admissão nos dois HAProxys e aguarde que o contador `connections` da aplicação na Edu chegue a zero. A configuração persistente está em `/srv/deep-mine-production/haproxy.cfg`. Para a retirada definitiva, remova a linha `server edu` nas duas FKBs, valide a configuração com `haproxy -c` e atualize um balanceador por vez. Retire o peer WireGuard da Edu da interface e da configuração persistente das FKBs após o aceite. Outros serviços da Edu têm seus próprios procedimentos de migração.
+Na retirada da Edu, os dois balanceadores deixaram de admitir novas conexões para ela. A operação verificou que o último jogador já havia saído, removeu a origem das configurações persistentes e recarregou um HAProxy por vez. O dump `deep-mine-20261127T150944Z.dump` foi restaurado em um PostgreSQL isolado na FKB2. As quatro tabelas legadas e as 13 contas conferiram.
 
-O diretório de produção nas três VPSs é `/srv/deep-mine-production`. As composições e unidades de inicialização estão em `ops/production`. Para conferir os serviços e as origens que estão atendendo, use:
+Na Edu, o virtual host, a unidade de inicialização do jogo e a interface WireGuard `dmprod0` foram desabilitados. Os contêineres do Deep Mine ficaram parados com a política de reinício `no`. Os volumes foram preservados. As duas FKBs passaram a aceitar somente uma à outra na rede privada de produção do jogo. Com a Edu já desconectada, o teste abriu uma partida pelo domínio público na FKB2 e a retomou na FKB1. O servidor reconheceu o mesmo jogador e a mesma sala, aceitou o reenvio da última ação e confirmou o comando seguinte.
+
+O diretório de produção nas duas FKBs é `/srv/deep-mine-production`. As composições e unidades de inicialização estão em `ops/production`. Estes comandos mostram os serviços locais e a origem de uma resposta pública.
 
 ```sh
 cd /srv/deep-mine-production
@@ -27,7 +29,9 @@ docker compose exec -T primary psql -U postgres -d deepmine -c \
   "select application_name, state, sync_state, pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn) as bytes_atras from pg_stat_replication"
 ```
 
-## O que roda em cada máquina
+## Ambiente privado usado nos ensaios anteriores
+
+A bancada sintética foi desligada nas três VPSs após a retirada da Edu. As seções seguintes registram a configuração e os resultados desses ensaios.
 
 A FKB1 e a FKB2 executam a mesma imagem de jogo e servem os mesmos arquivos estáticos no ambiente privado. Cada WebSocket pode entrar por qualquer origem preparada. O PostgreSQL primário serializa os comandos de uma sala pelo bloqueio da linha da sala. Cada operação grava blocos, itens, saldo e recibo na mesma transação. A transação também grava os eventos na tabela de entrega. Uma conexão separada publica os eventos em ordem pelo PostgreSQL e confirma sua remoção da fila. O cliente continua recebendo o recibo somente depois que a réplica aplicou a ação. Uma sessão que já recebeu uma revisão ignora sua repetição. Ao perder a conexão de notificações, a origem pede reconexão para reconstruir a tela.
 
