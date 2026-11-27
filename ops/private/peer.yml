@@ -1,0 +1,18 @@
+services:
+  peer:
+    image: postgres:16-alpine@sha256:20edbde7749f822887a1a022ad526fde0a47d6b2be9a8364433605cf65099416
+    restart: unless-stopped
+    user: postgres
+    mem_limit: 512m
+    networks:
+      private:
+        ipv4_address: 10.246.233.6
+    entrypoint: ["/bin/sh", "/opt/standby.sh"]
+    environment:
+      DM_UPSTREAM: 10.246.233.1
+      DM_UPSTREAM_PORT: 26431
+      DM_PG_NAME: REPLICA_NAME
+    volumes:
+      - ./data/${DM_REPLICA_DIR:-peer}:/var/lib/postgresql/data
+      - ./secrets/pgpass:/run/dm-pgpass:ro
+      - ./standby.sh:/opt/standby.sh:ro

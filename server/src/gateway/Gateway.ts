@@ -1,5 +1,5 @@
 import { WebSocketServer, WebSocket } from 'ws';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'node:crypto';
 import { ClientMessage, ServerMessage, ConnectedPlayer } from '../types.js';
 import { createGuestAuth, validateToken } from './Auth.js';
 import { ReconnectionManager } from './ReconnectionManager.js';

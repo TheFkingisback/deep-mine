@@ -1,3 +1,4 @@
+import type { Connection } from '../../networking/Connection';
 import { Application, Container, Graphics, Text, TextStyle } from 'pixi.js';
 import { PlayerState, EquipmentSlot, EquipmentTier } from '@shared/types';
 import { EQUIPMENT, getEquipmentPrice, getNextTier, canBuyEquipment } from '@shared/equipment';
@@ -32,7 +33,7 @@ export class ShopPanel {
     backpack: 'Backpack'
   };
 
-  constructor(app: Application, onBuy: (result: any) => void) {
+  constructor(app: Application, onBuy: (result: any) => void, private connection?: Connection) {
     this.app = app;
     this.onBuyCallback = onBuy;
 
@@ -102,6 +103,7 @@ export class ShopPanel {
    * Refresh panel after purchase.
    */
   refreshAfterPurchase(playerState: PlayerState): void {
+    if (!this.isOpen) return;
     this.playerState = playerState;
     this.populatePanel();
   }
@@ -603,6 +605,10 @@ export class ShopPanel {
    */
   private handleBuyEquipment(slot: EquipmentSlot): void {
     if (!this.playerState) return;
+    if (this.connection) {
+      const tier = (this.playerState.equipment[slot]+1) as import('@shared/types').EquipmentTier;
+      this.connection.send({type:'buy_equipment',slot,tier}); return;
+    }
 
     const result = processEquipmentPurchase(this.playerState, slot);
 
@@ -632,6 +638,7 @@ export class ShopPanel {
    */
   private handleBuyInventoryUpgrade(): void {
     if (!this.playerState) return;
+    if (this.connection) { this.connection.send({type:'buy_inventory_upgrade'}); return; }
 
     const result = processInventoryUpgrade(this.playerState);
 

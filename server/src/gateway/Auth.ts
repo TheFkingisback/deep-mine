@@ -1,5 +1,5 @@
 import jwt from 'jsonwebtoken';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'node:crypto';
 import { randomBytes } from 'crypto';
 
 // SECURITY: Require JWT_SECRET from environment. Generate random fallback ONLY for dev.

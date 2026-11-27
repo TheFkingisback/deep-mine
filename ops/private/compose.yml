@@ -1,0 +1,73 @@
+name: deep-mine-private
+x-pg: &pg
+  image: postgres:16-alpine@sha256:20edbde7749f822887a1a022ad526fde0a47d6b2be9a8364433605cf65099416
+  restart: unless-stopped
+  mem_limit: 512m
+  networks: [private]
+  environment:
+    POSTGRES_DB: deepmine
+    POSTGRES_USER: postgres
+    POSTGRES_PASSWORD_FILE: /run/dm-admin
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U postgres -d deepmine"]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+services:
+  db:
+    <<: *pg
+    networks:
+      private:
+        ipv4_address: 10.246.233.2
+    ports: ["127.0.0.1:${DM_DB_PORT:-25432}:5432"]
+    volumes:
+      - ./data/${DM_WRITER_DIR:-db}:/var/lib/postgresql/data
+      - ./secrets/admin:/run/dm-admin:ro
+      - ./secrets/pgpass:/run/dm-pgpass:ro
+      - ./standby.sh:/opt/standby.sh:ro
+  guard:
+    <<: *pg
+    networks:
+      private:
+        ipv4_address: 10.246.233.5
+    user: postgres
+    environment:
+      DM_UPSTREAM: db
+      DM_UPSTREAM_PORT: 5432
+      DM_PG_NAME: local_guard
+    entrypoint: ["/bin/sh", "/opt/standby.sh"]
+    volumes:
+      - ./data/guard:/var/lib/postgresql/data
+      - ./secrets/pgpass:/run/dm-pgpass:ro
+      - ./standby.sh:/opt/standby.sh:ro
+    profiles: [single-host-test]
+  app:
+    image: ${GAME_IMAGE:?}
+    pull_policy: never
+    restart: unless-stopped
+    mem_limit: 512m
+    env_file: ./secrets/app.env
+    networks:
+      private:
+        ipv4_address: 10.246.233.3
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:9001/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 8
+  web:
+    image: nginx:alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+    restart: unless-stopped
+    mem_limit: 96m
+    networks:
+      private:
+        ipv4_address: 10.246.233.4
+    ports: ["127.0.0.1:${DM_HTTPS_PORT:-19443}:8443"]
+    volumes:
+      - ./site:/usr/share/nginx/html:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./secrets/tls:/run/dm-tls:ro
+networks:
+  private:
+    ipam:
+      config: [{subnet: 10.246.233.0/28}]

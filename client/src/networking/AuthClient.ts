@@ -1,5 +1,5 @@
 const isDefaultPort = !window.location.port || window.location.port === '80' || window.location.port === '443';
-const API_BASE = isDefaultPort
+const API_BASE = (isDefaultPort || import.meta.env.PROD)
   ? `${window.location.protocol}//${window.location.host}/api`
   : `${window.location.protocol}//${import.meta.env.VITE_WS_HOST || window.location.hostname || 'localhost'}:9001/api`;
 

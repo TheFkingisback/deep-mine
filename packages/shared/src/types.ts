@@ -126,6 +126,7 @@ export interface InventorySlot {
  * This is the authoritative state managed by the server.
  */
 export interface PlayerState {
+  rockSlide?: { blocksRemaining: number; hardnessBonus: number };
   /** Unique identifier for this player */
   id: string;
   /** Current position in the game world */

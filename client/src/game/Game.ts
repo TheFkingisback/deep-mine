@@ -59,7 +59,7 @@ export class Game {
 
     // Check for saved game
     const savedGame = this.saveManager.load();
-    if (savedGame) {
+    if (savedGame?.isOffline) {
       console.log('💾 Restoring saved game...');
       await this.restoreFromSave(savedGame);
       this.setupNavigationPrevention();
@@ -70,7 +70,9 @@ export class Game {
     // Connect to server (required for lobby)
     await this.connectToServer();
 
-    if (this.connection && this.messageHandler) {
+    if (this.connection?.resumedMatch) {
+      await this.onMatchFound(this.connection.resumedMatch);
+    } else if (this.connection && this.messageHandler) {
       // Start in lobby
       this.lobbyScene = new LobbyScene(this.app, this.connection, this.messageHandler);
       await this.lobbyScene.init();
@@ -84,12 +86,30 @@ export class Game {
     console.log('✅ Deep Mine initialized');
   }
 
+  private connectionNotice(text?:string, reset=false): void {
+    document.getElementById('game-connection-status')?.remove();
+    if (!text) return;
+    const notice=document.createElement('div');
+    notice.id='game-connection-status';
+    notice.setAttribute('role','status');
+    Object.assign(notice.style,{position:'fixed',inset:'0',zIndex:'40',background:'#181523ea',
+      color:'white',display:'grid',placeContent:'center',gap:'1rem',textAlign:'center'});
+    notice.textContent=text;
+    if (reset) {
+      const button=document.createElement('button');
+      button.textContent='Return to lobby';
+      button.onclick=()=>window.location.reload();
+      notice.appendChild(button);
+    }
+    document.body.appendChild(notice);
+  }
+
   private async connectToServer(): Promise<void> {
     try {
       const wsProtocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
       const isDefaultPort = !window.location.port || window.location.port === '80' || window.location.port === '443';
       let wsUrl: string;
-      if (isDefaultPort) {
+      if (isDefaultPort || import.meta.env.PROD) {
         // Production — nginx proxies /ws to server
         wsUrl = `${wsProtocol}://${window.location.host}/ws`;
       } else {
@@ -97,9 +117,30 @@ export class Game {
         const wsHost = import.meta.env.VITE_WS_HOST || window.location.hostname || 'localhost';
         wsUrl = `${wsProtocol}://${wsHost}:9001`;
       }
+      const returning = sessionStorage.getItem('deepmine_room_v1') !== null;
       this.connection = new Connection(wsUrl);
-      await this.connection.connect();
+      this.connection.onConnect=()=>this.connectionNotice();
+      this.connection.onReconnecting=()=>this.connectionNotice('Reconnecting to your game…');
+      this.connection.onReconnectFailed=()=>this.connectionNotice('This session expired or was opened elsewhere.', true);
       this.messageHandler = new MessageHandler(this.connection);
+      this.messageHandler.on('session_resumed', ({match}) => {
+        if (match) void this.onMatchFound(match);
+        else if (this.isInActiveGame()) void this.switchScene('lobby');
+      });
+      this.messageHandler.on('room_player_state', ({state}) => {
+        if (!this.playerState || state.id !== this.playerState.id) return;
+        Object.assign(this.playerState,state);
+        this.surfaceScene?.refreshState();
+        this.miningScene?.refreshState();
+      });
+      try {
+        await this.connection.connect();
+      } catch (err) {
+        if (!returning) throw err;
+        await new Promise<void>(resolve => {
+          this.connection!.onConnect=()=>{ this.connectionNotice(); resolve(); };
+        });
+      }
       console.log('🌐 Connected to server');
 
       // Send auth token if logged in
@@ -115,6 +156,8 @@ export class Game {
       }
     } catch {
       console.warn('⚠️ Could not connect to server — playing offline');
+      this.connection?.disconnect();
+      this.connectionNotice();
       this.connection = null;
       this.messageHandler = null;
     }
@@ -159,6 +202,7 @@ export class Game {
       );
       await this.surfaceScene.init();
       this.surfaceScene.setDescendToDepthCallback((depth) => {
+        this.connection?.send({type:'descend', checkpoint:depth > 1 ? depth : null});
         this.playerState.position.y = depth;
         this.switchScene('mining');
       });
@@ -178,6 +222,11 @@ export class Game {
   private handleLogout(): void {
     this.saveManager.stopAutoSave();
     this.saveManager.clear();
+    this.connection?.disconnect();
+    this.connection = null;
+    this.messageHandler?.destroy();
+    this.messageHandler = null;
+    Connection.forget();
     this.sessionManager.clearAuth();
     this.switchScene('lobby');
   }
@@ -186,7 +235,7 @@ export class Game {
     this.saveManager.stopAutoSave();
     this.saveManager.clear();
     // Tell server we're leaving the match
-    if (this.connection?.isConnected) {
+    if (this.connection) {
       this.connection.send({ type: 'leave_match' });
     }
     this.switchScene('lobby');
@@ -216,6 +265,8 @@ export class Game {
   private async onMatchFound(data: MatchJoinedMessage): Promise<void> {
     console.log(`🎮 Match found: ${data.matchName} (${data.matchId}) seed=${data.seed} spawn=(${data.spawnX},${data.spawnY})`);
 
+    this.miningScene?.destroy(); this.miningScene = null;
+    this.surfaceScene?.destroy(); this.surfaceScene = null;
     // Destroy lobby
     if (this.lobbyScene) { this.lobbyScene.destroy(); this.lobbyScene = null; }
 
@@ -224,7 +275,7 @@ export class Game {
     this.playerDisplayName = data.displayName ?? '';
 
     // Create player state from server data
-    this.playerState = {
+    this.playerState = data.state ?? {
       id: data.playerId,
       position: { x: data.spawnX, y: data.spawnY },
       gold: 0,
@@ -246,6 +297,10 @@ export class Game {
       lives: 2,
     };
 
+    if (this.playerState.isOnSurface) {
+      await this.switchScene('surface');
+      return;
+    }
     // Start mining scene with server seed and initial players
     this.currentScene = 'mining';
     this.miningScene = new MiningScene(
@@ -329,9 +384,11 @@ export class Game {
       this.miningScene.setGameOverCallback(() => this.handleGameOver());
       this.miningScene.setLogoutCallback(() => this.handleLogout());
     } else if (scene === 'surface') {
+      this.connection?.send({type:'go_surface'});
       this.surfaceScene = new SurfaceScene(this.app, this.playerState, this.connection ?? undefined, this.messageHandler ?? undefined);
       await this.surfaceScene.init();
       this.surfaceScene.setDescendToDepthCallback((depth) => {
+        this.connection?.send({type:'descend', checkpoint:depth > 1 ? depth : null});
         this.playerState.position.y = depth;
         this.switchScene('mining');
       });
@@ -358,6 +415,7 @@ export class Game {
   }
 
   update(delta: number): void {
+    if (this.connection && !this.connection.isConnected) return;
     if (this.currentScene === 'mining' && this.miningScene) {
       this.miningScene.update(delta);
     } else if (this.currentScene === 'surface' && this.surfaceScene) {
@@ -377,7 +435,7 @@ export class Game {
     this.saveManager.clear();
 
     // Tell server we're leaving the match so we can rejoin later
-    if (this.connection?.isConnected) {
+    if (this.connection) {
       this.connection.send({ type: 'leave_match' });
     }
 

@@ -123,7 +123,7 @@ export class SurfaceScene {
       this.playerState.gold = result.newGold;
       this.hud.updateGold(this.playerState.gold);
       this.hud.updateItems(this.playerState.inventory);
-    });
+    }, this.connection ? items => { if (items.length) this.connection!.send({type:'sell',items}); } : undefined);
 
     this.shopPanel = new ShopPanel(this.app, (result) => {
       this.playerState.gold = result.newGold;
@@ -138,7 +138,7 @@ export class SurfaceScene {
         this.playerState.inventoryUpgradeLevel = result.newLevel;
         this.hud.updateItems(this.playerState.inventory);
       }
-    });
+    }, this.connection ?? undefined);
 
     this.checkpointPanel = new CheckpointPanel(this.app, (depth) => {
       if (this.onDescendToDepth) this.onDescendToDepth(depth);
@@ -147,6 +147,15 @@ export class SurfaceScene {
     // Wire callbacks
     this.setSellCallback(() => this.sellPanel.open(this.playerState));
     this.setShopCallback(() => this.shopPanel.open(this.playerState));
+  }
+
+  refreshState(): void {
+    this.hud.updateGold(this.playerState.gold);
+    this.hud.updateItems(this.playerState.inventory);
+    this.hud.updateEquipment(this.playerState.equipment);
+    this.playerRenderer.setEquipment(this.playerState.equipment);
+    this.sellPanel.refresh();
+    this.shopPanel.refreshAfterPurchase(this.playerState);
   }
 
   async init(): Promise<void> {
@@ -894,19 +903,17 @@ export class SurfaceScene {
   private setupSurfaceMultiplayer(): void {
     if (!this.messageHandler) return;
 
-    this.messageHandler.on('player_info_update', (msg) => {
-      if (msg.playerId === this.playerState.id) return;
-      if (msg.y <= 1) {
-        this.addOrUpdateSurfacePlayer(msg.playerId, msg.displayName);
-      } else {
-        this.removeSurfacePlayer(msg.playerId);
-      }
-    });
-
-    this.messageHandler.on('other_player_left', (msg) => {
-      this.removeSurfacePlayer(msg.playerId);
-    });
+    this.messageHandler.on('player_info_update', this.peerUpdate);
+    this.messageHandler.on('other_player_update', this.peerUpdate);
+    this.messageHandler.on('other_player_left', this.peerLeft);
   }
+
+  private peerUpdate = (msg: {playerId:string; displayName:string; y:number}) => {
+    if (msg.playerId === this.playerState.id) return;
+    if (msg.y <= 1) this.addOrUpdateSurfacePlayer(msg.playerId, msg.displayName);
+    else this.removeSurfacePlayer(msg.playerId);
+  };
+  private peerLeft = (msg: {playerId:string}) => this.removeSurfacePlayer(msg.playerId);
 
   private addOrUpdateSurfacePlayer(playerId: string, displayName: string): void {
     if (this.surfacePlayers.has(playerId)) return;
@@ -1058,6 +1065,9 @@ export class SurfaceScene {
   }
 
   destroy(): void {
+    this.messageHandler?.off('player_info_update', this.peerUpdate);
+    this.messageHandler?.off('other_player_update', this.peerUpdate);
+    this.messageHandler?.off('other_player_left', this.peerLeft);
     for (const [id] of this.surfacePlayers) {
       this.removeSurfacePlayer(id);
     }

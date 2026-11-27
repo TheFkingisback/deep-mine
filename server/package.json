@@ -7,7 +7,9 @@
     "dev": "tsx watch src/main.ts",
     "start": "node dist/main.js",
     "build": "tsc -p tsconfig.build.json && node scripts/fix-imports.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:failover": "node tests/failover.mjs",
+    "test:load": "node dist/testing/LoadTest.js"
   },
   "dependencies": {
     "@prisma/client": "^5.22.0",
@@ -15,14 +17,15 @@
     "bcrypt": "^6.0.0",
     "ioredis": "^5.3.2",
     "jsonwebtoken": "^9.0.2",
+    "pg": "^8.23.1",
     "prisma": "^5.22.0",
-    "uuid": "^9.0.1",
     "ws": "^8.16.0"
   },
   "devDependencies": {
     "@types/jsonwebtoken": "^9.0.5",
-    "@types/uuid": "^9.0.7",
+    "@types/pg": "^8.23.1",
     "@types/ws": "^8.5.10",
+    "playwright-core": "^1.65.1",
     "tsc-alias": "^1.8.16",
     "tsx": "^4.7.0",
     "typescript": "^5.9.3"

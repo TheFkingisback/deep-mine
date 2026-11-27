@@ -1,122 +1,44 @@
-#!/bin/bash
-set -e
-
-# Deep Mine — Deploy Script
-# Uso: ./deploy.sh (rodar na raiz do projeto no servidor)
-
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m'
-
-step() { echo -e "\n${YELLOW}▶ $1${NC}"; }
-ok()   { echo -e "${GREEN}  ✓ $1${NC}"; }
-fail() { echo -e "${RED}  ✗ $1${NC}"; exit 1; }
-
-PROJ_DIR="$(cd "$(dirname "$0")" && pwd)"
-cd "$PROJ_DIR"
-
-echo "═══════════════════════════════════════"
-echo "  Deep Mine Deploy"
-echo "═══════════════════════════════════════"
-
-# ── 1. Git pull ──────────────────────────
-step "Pulling latest code..."
-git stash -q 2>/dev/null || true
-git pull origin master || fail "git pull failed"
-ok "Code updated"
-
-# ── 2. Verificar .env ────────────────────
-step "Checking server/.env..."
-if [ ! -f server/.env ]; then
-  fail "server/.env not found! Copy from .env.example and fill in real values"
-fi
-if grep -q "HOST:5432\|USER:PASSWORD\|your-secret" server/.env; then
-  fail "server/.env has placeholder values! Edit it with real credentials"
-fi
-ok ".env looks good"
-
-# ── 3. Build shared package ──────────────
-step "Building shared package..."
-cd "$PROJ_DIR/packages/shared"
-npm install --silent 2>/dev/null
-rm -rf dist/
-npm run build || fail "Shared build failed"
-ok "Shared package built"
-
-# ── 4. Build server ─────────────────────
-step "Building server..."
-cd "$PROJ_DIR/server"
-npm install --silent 2>/dev/null
-npx prisma generate --schema=prisma/schema.prisma || echo -e "${YELLOW}  ⚠ Prisma generate failed (may already be up to date)${NC}"
-npx prisma db push --schema=prisma/schema.prisma || echo -e "${YELLOW}  ⚠ Prisma db push failed (may already be up to date)${NC}"
-rm -rf dist/
-npm run build || fail "Server build failed"
-ok "Server built"
-
-# ── 5. Verificar que @shared foi resolvido
-step "Verifying no unresolved @shared imports..."
-if grep -rq "@shared" dist/ --include="*.js" 2>/dev/null; then
-  grep -r "@shared" dist/ --include="*.js" | head -5
-  fail "Found unresolved @shared imports in dist/"
-fi
-ok "All imports resolved"
-
-# ── 6. Build client ─────────────────────
-step "Building client..."
-cd "$PROJ_DIR/client"
-npm install --silent 2>/dev/null
-rm -rf dist/
-npm run build || fail "Client build failed"
-ok "Client built"
-
-# ── 7. Restart pm2 processes ─────────────
-step "Restarting pm2 processes..."
-cd "$PROJ_DIR/server"
-
-# Server
-if pm2 describe deepmine > /dev/null 2>&1; then
-  pm2 restart deepmine
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+: "${GAME_IMAGE:?Set the image digest used by both origins}"
+: "${STATIC_ROOT:?Set the Nginx document root}"
+case "${REQUIRE_SYNC_REPLICA:-true}" in
+  true|false) ;;
+  *) echo "REQUIRE_SYNC_REPLICA must be true or false" >&2; exit 1 ;;
+esac
+[[ -d "$STATIC_ROOT" && "$STATIC_ROOT" != / ]] || exit 1
+exec 9>"$STATIC_ROOT/../.deep-mine-deploy.lock"
+flock -w 60 9
+if [[ "$GAME_IMAGE" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+  test "$(docker image inspect --format '{{.Id}}' "$GAME_IMAGE")" = "$GAME_IMAGE"
+elif [[ "$GAME_IMAGE" =~ ^[^[:space:]@]+@sha256:[a-f0-9]{64}$ ]]; then
+  docker compose pull server
 else
-  pm2 start dist/main.js --name deepmine
+  echo "Set GAME_IMAGE to the loaded immutable image ID or its registry digest" >&2
+  exit 1
 fi
-ok "Server restarted (port 9001)"
-
-# Client
-cd "$PROJ_DIR/client"
-if pm2 describe deepmine-client > /dev/null 2>&1; then
-  pm2 restart deepmine-client
+previous=$(docker compose ps -q server)
+if [[ -n "$previous" ]]; then previous=$(docker inspect --format '{{.Image}}' "$previous"); fi
+migrate=(docker compose run --pull never --rm --no-deps -e "PGOPTIONS=-c lock_timeout=10s -c statement_timeout=120s" server node scripts/migrate.mjs)
+if [[ -n "${MIGRATION_DATABASE_URL:-}" ]]; then
+  DATABASE_URL="$MIGRATION_DATABASE_URL" "${migrate[@]}"
 else
-  pm2 serve dist 3000 --name deepmine-client --spa
+  "${migrate[@]}"
 fi
-ok "Client restarted (port 3000)"
-
-# ── 8. Health check ──────────────────────
-step "Running health check..."
-sleep 3
-
-# Check server is listening
-if curl -sf http://localhost:9001/health > /dev/null 2>&1 || curl -sf -o /dev/null -w "%{http_code}" http://localhost:9001/ 2>/dev/null | grep -q "4\|2"; then
-  ok "Server responding on port 9001"
-else
-  echo -e "${YELLOW}  ⚠ Server may not be ready yet — check: pm2 logs deepmine${NC}"
+stage=$(mktemp -d "$STATIC_ROOT/.deep-mine-XXXXXXXX")
+container=$(docker create "$GAME_IMAGE")
+trap 'docker rm "$container" >/dev/null; rm -rf -- "$stage"' EXIT
+docker cp "$container:/app/public/." "$stage/"
+test -s "$stage/index.html"
+# Keep content-addressed assets available to already-open clients.
+umask 022
+find "$stage" -mindepth 1 -maxdepth 1 ! -name index.html -exec cp -R {} "$STATIC_ROOT/" \;
+chmod 0644 "$stage/index.html"
+if ! docker compose up -d --pull never --no-deps --wait --wait-timeout 60 server; then
+  if [[ -n "$previous" ]]; then
+    GAME_IMAGE="$previous" docker compose up -d --pull never --no-deps --wait --wait-timeout 60 server
+  fi
+  exit 1
 fi
-
-# Check client is serving
-if curl -sf http://localhost:3000/ > /dev/null 2>&1; then
-  ok "Client serving on port 3000"
-else
-  echo -e "${YELLOW}  ⚠ Client may not be ready yet — check: pm2 logs deepmine-client${NC}"
-fi
-
-# ── Done ─────────────────────────────────
-echo ""
-echo -e "${GREEN}═══════════════════════════════════════${NC}"
-echo -e "${GREEN}  Deploy complete!${NC}"
-echo -e "${GREEN}═══════════════════════════════════════${NC}"
-echo ""
-echo "  Server:  http://localhost:9001"
-echo "  Client:  http://localhost:3000"
-echo "  Logs:    pm2 logs"
-echo ""
-pm2 save
+mv -f -- "$stage/index.html" "$STATIC_ROOT/index.html"

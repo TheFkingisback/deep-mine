@@ -1,4 +1,4 @@
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'node:crypto';
 import { PlayerState } from '@shared/types';
 import { MAX_PLAYERS_PER_SHARD, ROOM_CODE_LENGTH } from '@shared/constants';
 import { ConnectedPlayer, ClientMessage } from '../types.js';

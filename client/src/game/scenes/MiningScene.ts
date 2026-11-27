@@ -51,6 +51,8 @@ export class MiningScene {
   private playerState: PlayerState;
   private loadedChunks: Map<number, ChunkData> = new Map();
   private worldSeed: number;
+  private pendingDrops = new Set<string>();
+  private damagedBlocks = new Map<string,number>();
   private activeDrops: Map<string, DropItem> = new Map();
   private worldBlocks: Map<string, Block> = new Map();
   private destroyedBlockKeys: Set<string> = new Set();
@@ -140,6 +142,9 @@ export class MiningScene {
 
     this.inventoryPanel = new InventoryPanel(this.app);
     this.checkpointReplacePanel = new CheckpointReplacePanel(this.app, (oldDepth, newDepth) => {
+      if (this.connection) {
+        this.connection.send({type:'set_checkpoint',depth:newDepth,replace:oldDepth}); return;
+      }
       // Remove old checkpoint and add new one
       const index = this.playerState.checkpoints.indexOf(oldDepth);
       if (index !== -1) {
@@ -168,6 +173,7 @@ export class MiningScene {
    * Dig or move in a specific direction based on arrow keys.
    */
   private digInDirection(dx: number, dy: number): void {
+    if (this.connection && !this.connection.isConnected) return;
     // Check if player is stunned or ascending
     if (this.playerState.isStunned || this.isAscending || this.isDying) {
       return;
@@ -199,6 +205,10 @@ export class MiningScene {
       return;
     }
 
+    if (this.connection) {
+      this.sendDig(targetX,targetY);
+      this.playerRenderer.playDigAnimation(); audioManager.playSFX('dig_dirt',0.4); return;
+    }
     // Calculate damage
     let damage = getShovelDamage(this.playerState.equipment.shovel);
 
@@ -385,8 +395,7 @@ export class MiningScene {
     });
 
     this.registerHandler('block_destroyed', (msg) => {
-      // Only handle blocks destroyed by OTHER players
-      if (msg.actor === this.playerState.id) return;
+      this.damagedBlocks.delete(msg.x+","+msg.y);
 
       const blockKey = `${msg.x},${msg.y}`;
       this.worldBlocks.delete(blockKey);
@@ -406,7 +415,7 @@ export class MiningScene {
 
       // Show the drop if the server tells us about one
       if (msg.drop) {
-        this.createDrop(msg.drop.position.x, msg.drop.position.y, msg.drop.itemType);
+        this.createDrop(msg.drop.position.x, msg.drop.position.y, msg.drop.itemType, msg.drop.itemId);
       }
 
       // Particle burst at the destroyed block
@@ -418,13 +427,40 @@ export class MiningScene {
       ));
 
       // Apply gravity — if another player digs the block below us, we should fall
-      this.applyGravity();
-      this.sendMove();
-
+      if (msg.actor===this.playerState.id) { this.applyGravity(); this.sendMove(); }
       this.renderWorld();
     });
 
+    this.registerHandler('block_update', msg => {
+      const key = msg.x+','+msg.y;
+      this.damagedBlocks.set(key,msg.newHp);
+      const block=this.worldBlocks.get(key);
+      if (block) block.hp=msg.newHp;
+      this.renderWorld();
+    });
+    this.registerHandler('collect_result', msg => {
+      if (!msg.success) {
+        this.pendingDrops.delete(msg.itemId);
+        this.activeDrops.delete(msg.itemId);
+        this.itemDropRenderer.removeDrop(msg.itemId);
+      }
+    });
+    this.registerHandler('inventory_full', () => { this.pendingDrops.clear(); });
+    this.registerHandler('drop_removed', ({itemId}) => {
+      this.activeDrops.delete(itemId); this.pendingDrops.delete(itemId); this.itemDropRenderer.removeDrop(itemId);
+    });
+    this.registerHandler('event', msg => {
+      if (msg.affectedPlayer===this.playerState.id && msg.eventType!=='blast') this.handleEventResult(msg.data);
+      this.connection?.send({type:'request_world_state'});
+    });
     this.registerHandler('world_state_sync', (msg) => {
+      for (const id of this.activeDrops.keys()) this.itemDropRenderer.removeDrop(id);
+      this.activeDrops.clear(); this.pendingDrops.clear();
+      for (const d of msg.drops ?? []) this.createDrop(d.position.x,d.position.y,d.itemType,d.itemId);
+      for (const b of msg.damaged ?? []) {
+        const key=b.x+','+b.y; this.damagedBlocks.set(key,b.hp);
+        const block=this.worldBlocks.get(key); if (block) block.hp=b.hp;
+      }
       for (const { x, y } of msg.destroyedBlocks) {
         const key = `${x},${y}`;
         this.destroyedBlockKeys.add(key);
@@ -445,6 +481,15 @@ export class MiningScene {
   /**
    * Send player position to the server.
    */
+  refreshState(): void {
+    this.hud.updateItems(this.playerState.inventory);
+    this.hud.updateGold(this.playerState.gold);
+    this.hud.updateLives(this.playerState.lives);
+    this.hud.updateEquipment(this.playerState.equipment);
+    this.updateHUDCheckpoints();
+    if (this.playerState.lives===0) this.onGameOverCallback?.();
+  }
+
   private sendMove(): void {
     if (!this.connection) return;
     this.connection.send({
@@ -455,14 +500,7 @@ export class MiningScene {
     });
   }
 
-  private sendInventorySync(): void {
-    if (!this.connection) return;
-    const items: { itemType: string; quantity: number }[] = [];
-    for (const slot of this.playerState.inventory) {
-      if (slot) items.push({ itemType: slot.itemType, quantity: slot.quantity });
-    }
-    this.connection.send({ type: 'inventory_sync', items, lives: this.playerState.lives, gold: this.playerState.gold });
-  }
+
 
   /**
    * Handle click/tap input for digging.
@@ -529,6 +567,10 @@ export class MiningScene {
       return;
     }
 
+    if (this.connection) {
+      this.sendDig(worldX,worldY);
+      this.playerRenderer.playDigAnimation(); audioManager.playSFX('dig_dirt',0.4); return;
+    }
     // Calculate damage
     let damage = getShovelDamage(this.playerState.equipment.shovel);
 
@@ -621,6 +663,7 @@ export class MiningScene {
       return;
     }
 
+    if (this.connection) { this.connection.send({type:'set_checkpoint',depth:currentDepth}); return; }
     // Save checkpoint
     this.playerState.checkpoints.push(currentDepth);
     this.showCheckpointSavedFeedback(currentDepth);
@@ -906,8 +949,6 @@ export class MiningScene {
           this.hud.updateLives(this.playerState.lives);
           console.log(`TNT hit! Lives remaining: ${this.playerState.lives}`);
 
-          // Sync updated lives/gold to server so opponents see the change
-          this.sendInventorySync();
 
           // Block input during death animation
           this.isDying = true;
@@ -1218,7 +1259,7 @@ export class MiningScene {
       // Effects are handled by EventEffects (torch blackout)
     } else if (eventType === 'underground_spring') {
       // Spawn bonus items first
-      if (effects.bonusItems) {
+      if (effects.bonusItems && !this.connection) {
         effects.bonusItems.forEach((item: any) => {
           this.createDrop(item.position.x, item.position.y, item.itemType);
         });
@@ -1232,7 +1273,7 @@ export class MiningScene {
       );
     } else if (eventType === 'treasure_chest') {
       // Spawn bonus items first
-      if (effects.bonusItems) {
+      if (effects.bonusItems && !this.connection) {
         effects.bonusItems.forEach((item: any) => {
           this.createDrop(item.position.x, item.position.y, item.itemType);
         });
@@ -1267,9 +1308,9 @@ export class MiningScene {
   /**
    * Create a drop item at a position.
    */
-  private createDrop(x: number, y: number, itemType: string): void {
+  private createDrop(x: number, y: number, itemType: string, id?:string): void {
     const drop: DropItem = {
-      id: `drop_${Date.now()}_${Math.random()}`,
+      id: id ?? `drop_${Date.now()}_${Math.random()}`,
       itemType: itemType as any,
       position: { x, y },
       collectedBy: null,
@@ -1335,6 +1376,13 @@ export class MiningScene {
 
       // Check if player overlaps drop (within 1 block)
       if (dx <= 1 && dy <= 1) {
+        if (this.connection) {
+          if (!this.pendingDrops.has(id) && this.connection.isConnected && this.playerState.inventory.some(s => !s || (s.itemType===drop.itemType && s.quantity<50))) {
+            this.pendingDrops.add(id);
+            this.connection.send({type:'collect_item',seq:0,itemId:id});
+          }
+          return;
+        }
         // Try to add to inventory
         const result = addItem(this.playerState.inventory, drop.itemType, 1);
 
@@ -1349,8 +1397,6 @@ export class MiningScene {
           // Update HUD items bar
           this.hud.updateItems(this.playerState.inventory);
 
-          // Sync inventory to server so opponents see our items
-          this.sendInventorySync();
 
           // Show collection effect
           this.showFloatingText(
@@ -1426,6 +1472,8 @@ export class MiningScene {
       for (let y = 0; y < chunk.blocks[x].length; y++) {
         const block = chunk.blocks[x][y];
         const key = `${block.x},${block.y}`;
+        const damaged = this.damagedBlocks.get(key);
+        if (damaged !== undefined) block.hp = damaged;
         // Apply previously destroyed blocks
         if (this.destroyedBlockKeys.has(key)) {
           block.type = BlockType.EMPTY;

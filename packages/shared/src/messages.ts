@@ -1,3 +1,4 @@
+import type { PlayerState } from './types';
 import { BlockType, ItemType, EquipmentSlot, EquipmentTier, Position } from './types';
 
 // ─── Client → Server Messages ───────────────────────────────────────
@@ -56,6 +57,7 @@ export interface BuyInventoryUpgradeMessage {
 export interface SetCheckpointMessage {
   type: 'set_checkpoint';
   depth: number;
+  replace?: number;
 }
 
 export interface DescendMessage {
@@ -310,6 +312,7 @@ export interface MatchListMessage {
 }
 
 export interface MatchJoinedMessage {
+  state?: PlayerState;
   type: 'match_joined';
   matchId: string;
   matchName: string;
@@ -350,6 +353,9 @@ export interface AuthResultMessage {
 
 export interface WorldStateSyncMessage {
   type: 'world_state_sync';
+  revision?: number;
+  damaged?: { x: number; y: number; hp: number }[];
+  drops?: NonNullable<BlockDestroyedMessage['drop']>[];
   destroyedBlocks: { x: number; y: number }[];
 }
 
@@ -360,6 +366,9 @@ export interface ErrorMessage {
 }
 
 export type ServerMessage =
+  | { type: 'room_player_state'; state: PlayerState }
+  | { type: 'drop_removed'; itemId: string }
+  | { type: 'session_resumed'; match: MatchJoinedMessage | null }
   | WelcomeMessage
   | WorldChunkMessage
   | BlockUpdateMessage

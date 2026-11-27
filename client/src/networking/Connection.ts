@@ -1,131 +1,197 @@
-import type { ClientMessage, ServerMessage } from '@shared/messages';
+import type { ClientMessage, MatchJoinedMessage, ServerMessage } from '@shared/messages';
+import { SessionManager } from './SessionManager';
+
+interface Outbox {
+  secret: string;
+  confirmed: number;
+  commands: ClientMessage[];
+}
+const key = 'deepmine_room_v1';
+function load(): Outbox {
+  const saved = sessionStorage.getItem(key);
+  if (saved) {
+    const value = JSON.parse(saved) as Outbox;
+    if (
+      /^[a-f0-9]{64}$/.test(value.secret) &&
+      Number.isInteger(value.confirmed) &&
+      Array.isArray(value.commands)
+    )
+      return value;
+  }
+  const secret = Array.from(crypto.getRandomValues(new Uint8Array(32)), (n) =>
+    n.toString(16).padStart(2, '0'),
+  ).join('');
+  return { secret, confirmed: 0, commands: [] };
+}
 
 export class Connection {
   private ws: WebSocket | null = null;
-  private url: string;
-  private _isConnected = false;
-  private reconnectAttempts = 0;
-  private maxReconnectAttempts = 10;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private autoReconnect = true;
-
+  private outbox = load();
+  private connected = false;
+  private opened = false;
+  private automatic = true;
+  private attempts = 0;
+  private inFlight = false;
+  private worldWatermark = 0;
+  private worldEvents: (ServerMessage & { revision: number })[] = [];
+  private loadingWorld = false;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private deadline: ReturnType<typeof setTimeout> | undefined;
+  private heartbeat: ReturnType<typeof setInterval> | undefined;
+  resumedMatch: MatchJoinedMessage | null = null;
   onMessage: ((msg: ServerMessage) => void) | null = null;
   onConnect: (() => void) | null = null;
   onDisconnect: (() => void) | null = null;
-  // L4: Reconnection feedback callbacks
-  onReconnecting: ((attempt: number, maxAttempts: number) => void) | null = null;
+  onReconnecting: ((attempt: number, max: number) => void) | null = null;
   onReconnectFailed: (() => void) | null = null;
-
-  // L8: Message throttling for high-frequency actions
-  private lastActionTime = 0;
-  private readonly actionThrottleMs = 50;
-
-  constructor(url: string) {
-    this.url = url;
+  constructor(private url: string) {
+    this.save();
   }
-
-  get isConnected(): boolean {
-    return this._isConnected;
+  get isConnected() {
+    return this.connected;
+  }
+  private save() {
+    sessionStorage.setItem(key, JSON.stringify(this.outbox));
+  }
+  static forget() {
+    sessionStorage.removeItem(key);
   }
 
   connect(): Promise<void> {
-    const CONNECT_TIMEOUT_MS = 5000;
-
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        if (this.ws) { this.ws.close(); this.ws = null; }
-        reject(new Error('Connection timeout'));
-      }, CONNECT_TIMEOUT_MS);
-
-      try {
-        this.ws = new WebSocket(this.url);
-
-        this.ws.onopen = () => {
-          clearTimeout(timeout);
-          this._isConnected = true;
-          this.reconnectAttempts = 0;
-          if (this.onConnect) this.onConnect();
+      const ws = new WebSocket(this.url, 'deep-mine.v1');
+      this.ws = ws;
+      this.watch();
+      ws.onopen = () =>
+        ws.send(
+          JSON.stringify({
+            type: 'hello',
+            secret: this.outbox.secret,
+            token: new SessionManager().getToken(),
+          }),
+        );
+      ws.onmessage = (e) => {
+        if (this.ws !== ws) return;
+        const packet = JSON.parse(e.data);
+        if (packet.type === 'hello') {
+          // The sole in-flight command can have committed before its response was lost.
+          // Keep it at the head and ask the primary for its recorded reply.
+          if (
+            packet.seq !== this.outbox.confirmed &&
+            !(this.outbox.commands.length && packet.seq === this.outbox.confirmed + 1)
+          ) {
+            ws.close(4003, 'Session history mismatch');
+            return;
+          }
+          clearTimeout(this.deadline);
+          this.resumedMatch = packet.match;
+          this.worldWatermark = 0;
+          this.worldEvents = [];
+          this.loadingWorld = false;
+          const recovering = this.opened;
+          this.opened = true;
+          this.connected = true;
+          this.attempts = 0;
+          if (recovering) this.onMessage?.({ type: 'session_resumed', match: packet.match });
+          this.onConnect?.();
           resolve();
-        };
-
-        this.ws.onmessage = (event) => {
-          try {
-            const message = JSON.parse(event.data as string) as ServerMessage;
-            if (this.onMessage) this.onMessage(message);
-          } catch {
-            // Ignore unparseable messages
+          this.flush();
+          this.heartbeat = setInterval(() => {
+            if (!this.inFlight && ws.readyState === WebSocket.OPEN) {
+              this.inFlight = true;
+              this.watch();
+              ws.send(JSON.stringify({ type: 'heartbeat' }));
+            }
+          }, 25000);
+        } else if (packet.type === 'ack' || packet.type === 'heartbeat') {
+          clearTimeout(this.deadline);
+          if (packet.type === 'ack') {
+            if (packet.seq !== this.outbox.confirmed + 1 || !this.outbox.commands.length) {
+              ws.close(4003, 'Unexpected confirmation');
+              return;
+            }
+            this.outbox.confirmed = packet.seq;
+            this.outbox.commands.shift();
+            this.save();
+            for (const message of packet.messages as ServerMessage[]) {
+              if (message.type === 'match_joined') this.worldWatermark = 0;
+              if (message.type === 'world_state_sync') this.worldWatermark = message.revision ?? 0;
+              this.onMessage?.(message);
+            }
+            if (this.loadingWorld) {
+              this.loadingWorld = false;
+              for (const event of this.worldEvents)
+                if (event.revision > this.worldWatermark) this.onMessage?.(event);
+              this.worldEvents = [];
+            }
           }
-        };
-
-        this.ws.onclose = () => {
-          clearTimeout(timeout);
-          this._isConnected = false;
-          if (this.onDisconnect) this.onDisconnect();
-          if (this.autoReconnect) this.attemptReconnect();
-        };
-
-        this.ws.onerror = () => {
-          if (!this._isConnected) {
-            clearTimeout(timeout);
-            reject(new Error('Failed to connect'));
-          }
-        };
-      } catch (err) {
-        clearTimeout(timeout);
-        reject(err);
-      }
+          this.inFlight = false;
+          this.flush();
+        } else {
+          const worldEvent = ['block_destroyed', 'block_update', 'drop_removed', 'event'].includes(
+            packet.type,
+          );
+          if (worldEvent && this.loadingWorld) this.worldEvents.push(packet);
+          else if (!worldEvent || packet.revision > this.worldWatermark) this.onMessage?.(packet);
+        }
+      };
+      ws.onerror = () => reject(Error('Game connection failed'));
+      ws.onclose = (e) => {
+        if (this.ws !== ws) return;
+        clearInterval(this.heartbeat);
+        clearTimeout(this.deadline);
+        this.connected = false;
+        this.inFlight = false;
+        this.onDisconnect?.();
+        reject(Error(e.reason || 'Game disconnected'));
+        if (!this.automatic) return;
+        if (e.code === 4003) {
+          Connection.forget();
+          this.onReconnectFailed?.();
+          return;
+        }
+        const delay = Math.min(15000, 500 * 2 ** Math.min(5, this.attempts++)) + Math.random() * 300;
+        this.onReconnecting?.(this.attempts, Infinity);
+        this.timer = setTimeout(() => this.connect().catch(() => {}), delay);
+      };
     });
   }
-
-  disconnect(): void {
-    this.autoReconnect = false;
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    if (this.ws) {
-      this.ws.close(1000, 'Client disconnect');
-      this.ws = null;
-    }
-    this._isConnected = false;
+  private watch() {
+    clearTimeout(this.deadline);
+    this.deadline = setTimeout(() => this.ws?.close(4010, 'Connection timeout'), 15000);
   }
-
-  send(message: ClientMessage): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      return;
-    }
-    // L8: Throttle high-frequency messages to reduce wasted bandwidth
-    if (message.type === 'move' || message.type === 'dig') {
-      const now = Date.now();
-      if (now - this.lastActionTime < this.actionThrottleMs) return;
-      this.lastActionTime = now;
-    }
-    this.ws.send(JSON.stringify(message));
+  private flush() {
+    if (!this.connected || this.inFlight || !this.outbox.commands.length) return;
+    this.inFlight = true;
+    this.watch();
+    this.loadingWorld = this.outbox.commands[0].type === 'request_world_state';
+    this.ws!.send(JSON.stringify({ seq: this.outbox.confirmed + 1, command: this.outbox.commands[0] }));
   }
-
-  private attemptReconnect(): void {
-    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
-      // L4: Notify consumer that all reconnection attempts failed
-      if (this.onReconnectFailed) this.onReconnectFailed();
-      return;
+  send(command: ClientMessage) {
+    // A queued movement may be superseded only before it is sent.
+    const last = this.outbox.commands.length - 1;
+    if (
+      command.type === 'move' &&
+      last >= (this.inFlight ? 1 : 0) &&
+      this.outbox.commands[last]?.type === 'move'
+    ) {
+      this.outbox.commands[last] = command;
+    } else {
+      if (!this.connected && (command.type === 'move' || command.type === 'dig')) return;
+      this.outbox.commands.push(command);
     }
-
-    this.reconnectAttempts++;
-    // L4: Notify consumer of reconnection attempt
-    if (this.onReconnecting) this.onReconnecting(this.reconnectAttempts, this.maxReconnectAttempts);
-    // Exponential backoff with jitter to prevent thundering herd
-    const base = Math.min(2000 * Math.pow(2, this.reconnectAttempts - 1), 30000);
-    const jitter = Math.floor(Math.random() * base * 0.3);
-    const delay = base + jitter;
-
-    this.reconnectTimer = setTimeout(() => {
-      this.connect().catch(() => {
-        // Will trigger onclose → attemptReconnect again
-      });
-    }, delay);
+    this.save();
+    this.flush();
   }
-
-  setAutoReconnect(enabled: boolean): void {
-    this.autoReconnect = enabled;
+  disconnect() {
+    this.automatic = false;
+    clearTimeout(this.timer);
+    clearTimeout(this.deadline);
+    clearInterval(this.heartbeat);
+    this.connected = false;
+    this.ws?.close(1000, 'Client disconnect');
+  }
+  setAutoReconnect(enabled: boolean) {
+    this.automatic = enabled;
   }
 }

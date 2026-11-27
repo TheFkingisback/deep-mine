@@ -45,7 +45,7 @@ export class SellPanel {
   private static readonly ITEM_ROW_HEIGHT = 50;
   private static readonly SCROLL_SPEED = 30;
 
-  constructor(app: Application, onSell: (result: any) => void) {
+  constructor(app: Application, onSell: (result: any) => void, private onlineSale?: (items: {itemType: ItemType; quantity:number}[]) => void) {
     this.app = app;
     this.onSellCallback = onSell;
 
@@ -122,6 +122,8 @@ export class SellPanel {
   /**
    * Populate panel with inventory items.
    */
+  refresh(): void { if (this.isOpen) this.populatePanel(); }
+
   private populatePanel(): void {
     if (!this.playerState) return;
 
@@ -458,6 +460,7 @@ export class SellPanel {
   private handleSellItem(itemType: string, quantity: number, button: Container): void {
     if (!this.playerState) return;
 
+    if (this.onlineSale) { this.onlineSale([{itemType:itemType as ItemType,quantity}]); return; }
     // Process sell
     const result = processSell(this.playerState, [{ itemType: itemType as any, quantity }]);
 
@@ -492,6 +495,10 @@ export class SellPanel {
   private handleSellAll(): void {
     if (!this.playerState) return;
 
+    if (this.onlineSale) {
+      this.onlineSale(this.playerState.inventory.filter(item => item !== null));
+      return;
+    }
     // Process sell all
     const result = processSell(this.playerState, 'all');
 

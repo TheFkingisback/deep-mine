@@ -1,0 +1,18 @@
+services:
+  test-app:
+    extends: {file: compose.yml, service: app}
+    restart: "no"
+    environment:
+      TRUSTED_PROXY_IPS: 10.246.233.8
+    networks:
+      private:
+        ipv4_address: 10.246.233.7
+  test-web:
+    extends: {file: compose.yml, service: web}
+    restart: "no"
+    ports: !override ["127.0.0.1:19444:8443"]
+    networks:
+      private:
+        ipv4_address: 10.246.233.8
+    volumes:
+      - ./test-nginx.conf:/etc/nginx/conf.d/default.conf:ro
