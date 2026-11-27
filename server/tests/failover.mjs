@@ -249,6 +249,20 @@ try {
     REQUIRE_SYNC_REPLICA: 'true',
   };
   for (let i = 0; i < 2; i++) await cli(process.execPath, ['scripts/migrate.mjs'], { cwd: root, env });
+  const singlePort = await freePort();
+  const singleOrigin = start(singlePort, { ...env, REQUIRE_SYNC_REPLICA: 'false' });
+  await wait(async () => (await fetch('http://127.0.0.1:' + singlePort + '/ready')).ok, 'single-copy async origin');
+  const singlePlayer = await wire(singlePort);
+  const [soloRoom] = await singlePlayer.cmd({ type: 'create_match', matchName: 'Single copy', secret: true });
+  assert.ok(soloRoom.matchId);
+  await singlePlayer.cmd({ type: 'move', x: soloRoom.spawnX, y: 1, seq: 0 });
+  const soloResumed = await wire(singlePort, singlePlayer.secret);
+  assert.equal(soloResumed.hello.match.matchId, soloRoom.matchId);
+  assert.equal(soloResumed.hello.seq, singlePlayer.seq);
+  soloResumed.ws.terminate();
+  singlePlayer.ws.terminate();
+  singleOrigin.kill();
+  console.log('PASS async single-copy readiness, room command and WebSocket receipt recovery');
   pool = new pg.Pool({ connectionString: env.DATABASE_URL });
   await docker(
     'exec',

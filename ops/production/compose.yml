@@ -32,7 +32,7 @@ services:
   game:
     image: ${GAME_IMAGE:?}
     pull_policy: never
-    env_file: ./secret/game.env
+    env_file: ${GAME_ENV_FILE:-./secret/game.env}
     ports:
       - '127.0.0.1:19001:9001'
       - '${VPN_IP:?}:19002:9001'

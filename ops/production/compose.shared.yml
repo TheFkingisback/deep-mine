@@ -1,0 +1,5 @@
+# Apply to the game service during shared-data cutover. Pass only the runtime credential.
+services:
+  game:
+    environment:
+      REQUIRE_SYNC_REPLICA: "false"
