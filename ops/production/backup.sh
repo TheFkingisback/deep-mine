@@ -8,7 +8,12 @@ exec 9>"$dest/.backup.lock"
 flock -n 9 || exit 0
 file=$(mktemp "$dest/.incomplete-XXXXXXXX")
 trap 'rm -f -- "$file"' EXIT
-if [ -f ha/ACTIVE ]; then
+if [ -f /var/lib/sentinel-commercial-cutovers/deepmine/20261128/exposed.json ]; then
+    db_exec() { docker exec -i -u postgres sentinel-infrastructure-postgres-1 "$@"; }
+    port=5432
+    identity=$(db_exec psql -XAtqw -d deepmine -c "SELECT system_identifier FROM pg_control_system()")
+    test "$identity" = 7712954791915974684
+elif [ -f ha/ACTIVE ]; then
     db_exec() { docker compose --project-directory "$PWD/ha" -f "$PWD/ha/cluster.yml" --profile database exec -T database "$@"; }
     port=25434
 else
