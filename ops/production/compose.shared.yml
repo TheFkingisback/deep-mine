@@ -1,5 +1,20 @@
 # Apply to the game service during shared-data cutover. Pass only the runtime credential.
 services:
   game:
+    env_file: !override
+      - ${GAME_ENV_FILE:-./secret/game.env}
+      - ${SENTINEL_GAME_ENV_FILE:-/var/lib/sentinel-commercial-cutovers/deepmine/20261128/runtime.env}
     environment:
       REQUIRE_SYNC_REPLICA: "false"
+    extra_hosts:
+      - "writer.sentinel.internal:${SENTINEL_WRITER_PROXY_IP:?}"
+    volumes:
+      - /usr/local/share/sentinel-infrastructure/postgres-ca.crt:/usr/local/share/sentinel-infrastructure/postgres-ca.crt:ro
+    networks: !override
+      game: {}
+      sentinel-apps:
+        gw_priority: 1
+networks:
+  sentinel-apps:
+    name: sentinel-apps
+    external: true
