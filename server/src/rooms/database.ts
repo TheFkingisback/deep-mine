@@ -69,6 +69,12 @@ export async function broadcast(db: PoolClient, event: Broadcast) {
   );
 }
 
+// Every local commit wakes delivery. The sweep only catches a missed wake: a lost
+// advisory-lock race, a lost commit reply or rows left on a promoted primary. Events
+// come only from local players, and any origin with players drains every room, so
+// an origin without players sweeps rarely.
+const ACTIVE_SWEEP_MS = 250;
+const IDLE_SWEEP_MS = 10000;
 let listening = false;
 let stopping = false;
 let listener: pg.Client | undefined;
@@ -76,7 +82,11 @@ let wakeDelivery: (() => void) | undefined;
 export function dispatchEvents() {
   wakeDelivery?.();
 }
-export function listen(deliver: (event: Broadcast) => void, onGap: () => void) {
+export function listen(
+  deliver: (event: Broadcast) => void,
+  onGap: () => void,
+  hasPlayers: () => boolean,
+) {
   async function connect() {
     if (stopping) return;
     const client = new pg.Client(options);
@@ -97,7 +107,10 @@ export function listen(deliver: (event: Broadcast) => void, onGap: () => void) {
         await client.end().catch(() => {});
       } finally {
         flushing = false;
-        if (!stopping && !disconnected) timer = setTimeout(flush, count === 128 ? 0 : 250).unref();
+        if (!stopping && !disconnected) {
+          const delay = count === 128 ? 0 : hasPlayers() ? ACTIVE_SWEEP_MS : IDLE_SWEEP_MS;
+          timer = setTimeout(flush, delay).unref();
+        }
       }
     }
     const reconnect = () => {

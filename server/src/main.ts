@@ -186,6 +186,7 @@ listen(
     }
   },
   () => wss.clients.forEach((ws) => ws.close(1012, 'Reconnect to refresh room')),
+  () => peers.size > 0,
 );
 
 wss.on('connection', (ws, req) => {
@@ -237,6 +238,8 @@ wss.on('connection', (ws, req) => {
         if (ws.readyState !== WebSocket.OPEN) return;
         if (s.match) stats.resumedSessions++;
         peers.set(ws, { id: s.id, epoch: s.epoch, room: s.room, revision: 0 });
+        // The first player ends the idle sweep at once instead of after its long delay.
+        if (peers.size === 1) dispatchEvents();
         transmit(ws, { type: 'hello', seq: s.seq, match: s.match });
       } else if (packet.type === 'heartbeat') {
         const live = await pool.query(
