@@ -1,5 +1,5 @@
-FROM node:22-alpine@sha256:c610fcdfb1d5b4740dd70c284ed3cb16bb857e0f7166196e36a5501df7a3aa32 AS build
-RUN apk add --no-cache openssl
+FROM node:22.24.0-alpine3.24@sha256:c61d3350ca158f233d0089b94230c2225bbad04cf25d7c7b9f7dd1a113ff8a75 AS build
+RUN apk upgrade --no-cache && apk add --no-cache openssl
 WORKDIR /app
 COPY packages/shared packages/shared
 RUN cd packages/shared && npm ci && npm run build
@@ -8,8 +8,11 @@ RUN cd server && npm ci && npx prisma generate && npm run build && npm prune --o
 COPY client client
 RUN cd client && npm ci && npm run build
 
-FROM node:22-alpine@sha256:c610fcdfb1d5b4740dd70c284ed3cb16bb857e0f7166196e36a5501df7a3aa32
-RUN apk add --no-cache openssl
+# Keep npm, Corepack and their bundled dependencies out of the runtime.
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+RUN apk upgrade --no-cache && apk add --no-cache libstdc++ openssl \
+    && addgroup -g 1000 node && adduser -D -u 1000 -G node node
+COPY --from=build /usr/local/bin/node /usr/local/bin/node
 WORKDIR /app/server
 COPY --from=build /app/server/package.json ./
 COPY --from=build /app/server/node_modules ./node_modules

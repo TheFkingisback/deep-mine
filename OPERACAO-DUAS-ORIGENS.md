@@ -1,5 +1,19 @@
 # Deep Mine nas duas origens
 
+## Imagens de produção
+
+Na raiz da revisão a publicar, construa e confira as duas imagens em cada origem.
+
+```sh
+docker build -f server/Dockerfile -t deep-mine:release .
+docker build -t deep-mine-site:release - < ops/production/Dockerfile.site
+export GAME_IMAGE=$(docker image inspect -f '{{.Id}}' deep-mine:release)
+export SITE_IMAGE=$(docker image inspect -f '{{.Id}}' deep-mine-site:release)
+ops/production/test-images.sh
+```
+
+Grave os IDs locais de `GAME_IMAGE` e `SITE_IMAGE` no `.env` de `/srv/deep-mine-production` antes de ativar o novo `edge.yml`. Preserve as demais variáveis, o Compose comercial e os arquivos de conexão. Para uma atualização só de imagens, aplique `docker compose -f compose.yml -f edge.yml up -d --no-deps --wait game site` nesse diretório. Confira `/ready` com o cabeçalho `Host: deep-mine.pontes.uk` no endereço VPN da origem, porta 19003, antes de avançar à próxima.
+
 ## Produção em 27/11/2026
 
 O jogo atende pela **FKB1 e pela FKB2**. O primário do PostgreSQL está na FKB1. A FKB2 mantém a réplica física `fkb2_production`. Uma ação é confirmada depois de a réplica aplicá-la. Se o banco de uma das FKBs ficar indisponível, novas gravações aguardam a recuperação da réplica ou a promoção com recomposição da redundância.
