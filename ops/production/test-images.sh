@@ -17,6 +17,7 @@ for image in "${GAME_IMAGE:?}" "${SITE_IMAGE:?}"; do
     check_version musl 1.2.6-r3
     check_version libssl3 3.5.10-r0
     check_version libcrypto3 3.5.10-r0
+    if apk --repositories-file /dev/null info -e openssl; then check_version openssl 3.5.10-r0; fi
     if apk --repositories-file /dev/null info -e libxml2; then check_version libxml2 2.13.9-r5; fi
   '
 done
@@ -27,4 +28,12 @@ docker run --rm --network none --entrypoint sh "$GAME_IMAGE" -ec '
   packages=$(find /usr/local /app -type d \( -name cross-spawn -o -name tar \))
   test -z "$packages"
 '
-docker run --rm --network none "$SITE_IMAGE" nginx -t
+# Validate the actual virtual host without binding the production port on the host.
+if [ -z "${SITE_CONFIG:-}" ]; then
+  SITE_CONFIG=$(mktemp)
+  trap 'rm -f "$SITE_CONFIG"' EXIT
+  sed 's/VPN_ADDRESS/10.246.85.1/g; s/ORIGIN_NAME/fkb1/g' "$(dirname "$0")/site.conf.in" > "$SITE_CONFIG"
+fi
+test -s "$SITE_CONFIG"
+docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 \
+  -v "$SITE_CONFIG:/etc/nginx/conf.d/default.conf:ro" "$SITE_IMAGE" nginx -t

@@ -12,6 +12,8 @@ export SITE_IMAGE=$(docker image inspect -f '{{.Id}}' deep-mine-site:release)
 ops/production/test-images.sh
 ```
 
+Na origem, execute também `SITE_CONFIG=/srv/deep-mine-production/site.conf ops/production/test-images.sh` com acesso de leitura ao arquivo. Sem essa variável, o teste usa o modelo do repositório preenchido para a FKB1. A verificação com `nginx -t` aceita o endereço VPN dentro da rede isolada do contêiner de teste, sem ocupar a porta do serviço ativo.
+
 Grave os IDs locais de `GAME_IMAGE` e `SITE_IMAGE` no `.env` de `/srv/deep-mine-production` antes de ativar o novo `edge.yml`. Preserve as demais variáveis, o Compose comercial e os arquivos de conexão. Para uma atualização só de imagens, aplique `docker compose -f compose.yml -f edge.yml up -d --no-deps --wait game site` nesse diretório. Confira `/ready` com o cabeçalho `Host: deep-mine.pontes.uk` no endereço VPN da origem, porta 19003, antes de avançar à próxima.
 
 ## Produção em 27/11/2026
