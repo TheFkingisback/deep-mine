@@ -10,7 +10,9 @@ RUN cd client && npm ci && npm run build
 
 # Keep npm, Corepack and their bundled dependencies out of the runtime.
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
-RUN apk upgrade --no-cache && apk add --no-cache libstdc++ openssl \
+RUN apk upgrade --no-cache && apk add --no-cache libstdc++ \
+    'busybox>=1.37.0-r35' 'musl>=1.2.6-r3' 'openssl>=3.5.10-r0' \
+    'libssl3>=3.5.10-r0' 'libcrypto3>=3.5.10-r0' \
     && addgroup -g 1000 node && adduser -D -u 1000 -G node node
 COPY --from=build /usr/local/bin/node /usr/local/bin/node
 WORKDIR /app/server

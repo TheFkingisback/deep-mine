@@ -23,10 +23,24 @@ for image in "${GAME_IMAGE:?}" "${SITE_IMAGE:?}"; do
 done
 docker run --rm --network none --entrypoint sh "$GAME_IMAGE" -ec '
   test "$(id -u)" != 0
-  node --version
+  # Node links its own OpenSSL, independently of the Alpine packages.
+  for spec in node:22.24.0 openssl:3.5.10; do
+    name=${spec%:*}
+    version=$(node -p "process.versions.$name")
+    echo "$name $version"
+    case "$(apk version -t "$version" "${spec#*:}")" in
+      "="|">") ;;
+      *) exit 1 ;;
+    esac
+  done
   if command -v npm || command -v corepack; then exit 1; fi
-  packages=$(find /usr/local /app -type d \( -name cross-spawn -o -name tar \))
-  test -z "$packages"
+  packages=$(find /usr/local /app -type d \( \
+    -name cross-spawn -o -name tar -o -name brace-expansion -o -name ip-address \
+    -o -name pacote -o -name picomatch -o -name sigstore \))
+  if [ -n "$packages" ]; then
+    echo "Unexpected packages in the game runtime: $packages" >&2
+    exit 1
+  fi
 '
 # Validate the actual virtual host without binding the production port on the host.
 if [ -z "${SITE_CONFIG:-}" ]; then
