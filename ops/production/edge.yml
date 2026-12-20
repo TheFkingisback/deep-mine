@@ -9,8 +9,12 @@ services:
     restart: unless-stopped
   balancer:
     profiles: [edge]
-    image: ${BALANCER_IMAGE:-haproxy@sha256:7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb}
-    user: "0:0"
+    image: ${BALANCER_IMAGE:?}
+    pull_policy: never
+    user: "99:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     network_mode: host
     volumes:
       - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro

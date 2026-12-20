@@ -1,0 +1,6 @@
+FROM haproxy:3.2-alpine@sha256:80cc099046783f773f9aad9259b516651d9d5ff08c821fd4dfadc3151a2f1546
+USER root
+RUN apk upgrade --no-cache && apk add --no-cache \
+    'busybox>=1.38.0-r13' 'libssl3>=3.5.10-r0' 'libcrypto3>=3.5.10-r0'
+# HAProxy owns /bridge and shares only the game socket with the connector group.
+USER 99:65532

@@ -2,19 +2,25 @@
 
 ## Imagens de produção
 
-Na raiz da revisão a publicar, construa e confira as duas imagens em cada origem.
+Na raiz da revisão a publicar, construa e confira as três imagens em cada origem.
 
 ```sh
 docker build -f server/Dockerfile -t deep-mine:release .
 docker build -t deep-mine-site:release - < ops/production/Dockerfile.site
+docker build -t deep-mine-balancer:release - < ops/production/Dockerfile.balancer
 export GAME_IMAGE=$(docker image inspect -f '{{.Id}}' deep-mine:release)
 export SITE_IMAGE=$(docker image inspect -f '{{.Id}}' deep-mine-site:release)
+export BALANCER_IMAGE=$(docker image inspect -f '{{.Id}}' deep-mine-balancer:release)
 ops/production/test-images.sh
 ```
 
 Na origem, execute também `SITE_CONFIG=/srv/deep-mine-production/site.conf ops/production/test-images.sh` com acesso de leitura ao arquivo. Sem essa variável, o teste usa o modelo do repositório preenchido para a FKB1. A verificação com `nginx -t` aceita o endereço VPN dentro da rede isolada do contêiner de teste, sem ocupar a porta do serviço ativo.
 
-Grave os IDs locais de `GAME_IMAGE` e `SITE_IMAGE` no `.env` de `/srv/deep-mine-production` antes de ativar o novo `edge.yml`. Preserve as demais variáveis, o Compose comercial e os arquivos de conexão. Para uma atualização só de imagens, aplique `docker compose -f compose.yml -f edge.yml up -d --no-deps --wait game site` nesse diretório. Confira `/ready` com o cabeçalho `Host: deep-mine.pontes.uk` no endereço VPN da origem, porta 19003, antes de avançar à próxima.
+Grave no `.env` de `/srv/deep-mine-production` os IDs locais das imagens a atualizar antes de ativar o novo `edge.yml`. Preserve as demais variáveis, o Compose comercial e os arquivos de conexão. Para atualizar jogo e site, aplique `docker compose -f compose.yml -f edge.yml up -d --no-deps --wait game site` nesse diretório.
+
+O HAProxy inicia com UID 99 e GID 65532. Na primeira atualização, preserve as rotas locais de `haproxy.cfg` e retire as diretivas globais `user haproxy` e `group haproxy`. Aplique ao frontend `tunnel` as regras `http-after-response` desta revisão. Elas limitam o CORS ao domínio do jogo e complementam a política de conteúdo do cliente. Prepare o diretório de sockets com `install -d -o 99 -g 65532 -m 0750 bridge`. Valide o arquivo efetivo passando `BALANCER_CONFIG=/srv/deep-mine-production/haproxy.cfg` ao teste de imagens. O teste usa uma ponte de sockets temporária e rede isolada.
+
+Com a outra origem saudável, drene o conector local e retire os contêineres antigos do balanceador, inclusive cópias renomeadas com reinício automático. Atualize `BALANCER_IMAGE` e aplique `docker compose -f compose.yml -f edge.yml --profile edge up -d --no-deps --wait balancer`. Confira `/ready` com o cabeçalho `Host: deep-mine.pontes.uk` no endereço VPN da origem, porta 19003, e pelo socket `bridge/game.sock` antes de reativar o conector. Valide a prontidão pública antes de avançar à próxima origem.
 
 ## Produção em 27/11/2026
 

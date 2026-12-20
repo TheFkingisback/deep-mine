@@ -1,7 +1,7 @@
 #!/bin/sh
 # Check the final images, including packages bundled outside the app lockfiles.
 set -eu
-for image in "${GAME_IMAGE:?}" "${SITE_IMAGE:?}"; do
+for image in "${GAME_IMAGE:?}" "${SITE_IMAGE:?}" "${BALANCER_IMAGE:?}"; do
   docker run --rm --network none --entrypoint sh "$image" -ec '
     check_version() {
       installed=$(apk --repositories-file /dev/null info -v | grep "^$1-[0-9]")
@@ -14,6 +14,9 @@ for image in "${GAME_IMAGE:?}" "${SITE_IMAGE:?}"; do
       esac
     }
     check_version busybox 1.37.0-r35
+    for package in busybox-binsh ssl_client; do
+      if apk --repositories-file /dev/null info -e "$package"; then check_version "$package" 1.37.0-r35; fi
+    done
     check_version musl 1.2.6-r3
     check_version libssl3 3.5.10-r0
     check_version libcrypto3 3.5.10-r0
@@ -21,6 +24,36 @@ for image in "${GAME_IMAGE:?}" "${SITE_IMAGE:?}"; do
     if apk --repositories-file /dev/null info -e libxml2; then check_version libxml2 2.13.9-r5; fi
   '
 done
+BALANCER_CONFIG=${BALANCER_CONFIG:-"$(cd "$(dirname "$0")" && pwd)/haproxy.cfg"}
+test -s "$BALANCER_CONFIG"
+# Exercise socket creation as the image user without touching the host network.
+docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /bridge:uid=99,gid=65532,mode=0750 \
+  -v "$BALANCER_CONFIG:/usr/local/etc/haproxy/haproxy.cfg:ro" \
+  --entrypoint sh "$BALANCER_IMAGE" -ec '
+    test "$(id -u):$(id -g)" = 99:65532
+    cfg=/usr/local/etc/haproxy/haproxy.cfg
+    haproxy -c -f "$cfg"
+    docker-entrypoint.sh haproxy -f "$cfg" &
+    pid=$!
+    trap "kill -TERM $pid 2>/dev/null || true" EXIT
+    for i in 1 2 3 4 5; do
+      if test -S /bridge/admin.sock && test -S /bridge/game.sock; then break; fi
+      sleep 1
+    done
+    kill -0 "$pid"
+    test "$(stat -c %u:%a /bridge/admin.sock)" = 99:600
+    test "$(stat -c %u:%g:%a /bridge/game.sock)" = 99:65532:660
+    headers=$(printf "GET /ready HTTP/1.1\r\nHost: invalid.invalid\r\nConnection: close\r\n\r\n" |
+      socat -T 3 - UNIX-CONNECT:/bridge/game.sock | tr -d "\r")
+    echo "$headers" | grep -q "^HTTP/1.1 421 "
+    echo "$headers" | grep -iqx "access-control-allow-origin: https://deep-mine\.pontes\.uk"
+    echo "$headers" | grep -iq "^strict-transport-security: max-age="
+    echo "$headers" | grep -iqx "x-content-type-options: nosniff"
+    echo "$headers" | grep -iqx "x-frame-options: DENY"
+    echo "$headers" | grep -iq "^content-security-policy: frame-ancestors "
+  '
 docker run --rm --network none --entrypoint sh "$GAME_IMAGE" -ec '
   test "$(id -u)" != 0
   # Node links its own OpenSSL, independently of the Alpine packages.
