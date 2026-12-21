@@ -1,6 +1,12 @@
 import { Application } from 'pixi.js';
 import { Game } from './game/Game';
 
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
+
 /**
  * Main entry point for the Deep Mine client.
  * Shows splash screen, then initializes PixiJS and starts the game.

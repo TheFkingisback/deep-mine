@@ -31,7 +31,7 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /bridge:uid=99,gid=65532,mode=0750 \
   -v "$BALANCER_CONFIG:/usr/local/etc/haproxy/haproxy.cfg:ro" \
-  --entrypoint sh "$BALANCER_IMAGE" -ec '
+  -i --entrypoint sh "$BALANCER_IMAGE" -es <<'BALANCER_TEST'
     test "$(id -u):$(id -g)" = 99:65532
     cfg=/usr/local/etc/haproxy/haproxy.cfg
     haproxy -c -f "$cfg"
@@ -46,14 +46,51 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 \
     test "$(stat -c %u:%a /bridge/admin.sock)" = 99:600
     test "$(stat -c %u:%g:%a /bridge/game.sock)" = 99:65532:660
     headers=$(printf "GET /ready HTTP/1.1\r\nHost: invalid.invalid\r\nConnection: close\r\n\r\n" |
-      socat -T 3 - UNIX-CONNECT:/bridge/game.sock | tr -d "\r")
+      socat -T 3 - UNIX-CONNECT:/bridge/game.sock | tr -d "\r" | sed '/^$/,$d')
     echo "$headers" | grep -q "^HTTP/1.1 421 "
-    echo "$headers" | grep -iqx "access-control-allow-origin: https://deep-mine\.pontes\.uk"
-    echo "$headers" | grep -iq "^strict-transport-security: max-age="
-    echo "$headers" | grep -iqx "x-content-type-options: nosniff"
-    echo "$headers" | grep -iqx "x-frame-options: DENY"
-    echo "$headers" | grep -iq "^content-security-policy: frame-ancestors "
-  '
+    check_header() {
+      actual=$(printf '%s\n' "$headers" | grep -i "^$1:" | cut -d: -f2-)
+      if [ "$actual" != " $2" ]; then
+        echo "Missing, duplicate or unexpected $1" >&2
+        exit 1
+      fi
+    }
+    check_header Access-Control-Allow-Origin https://deep-mine.pontes.uk
+    check_header Strict-Transport-Security "max-age=15552000; includeSubDomains"
+    check_header X-Content-Type-Options nosniff
+    check_header X-Frame-Options DENY
+    check_header Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'"
+    check_header Permissions-Policy "camera=(), microphone=(), geolocation=(), usb=()"
+    check_header Cross-Origin-Opener-Policy same-origin
+    check_header Cross-Origin-Resource-Policy same-origin
+    if echo "$headers" | grep -iq "^cross-origin-embedder-policy:"; then exit 1; fi
+BALANCER_TEST
+# Check Vite's final HTML inside the game image, including the script entry point.
+docker run --rm -i --network none --entrypoint node "$GAME_IMAGE" --input-type=module <<'CLIENT_TEST'
+import assert from 'node:assert/strict';
+import { readFileSync, accessSync } from 'node:fs';
+const html = readFileSync('/app/public/index.html', 'utf8');
+const policies = [...html.matchAll(/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/gi)];
+assert.equal(policies.length, 1);
+const directives = policies[0][1].split(';').map(part => part.trim());
+function checkDirective(name, sources) {
+  assert.deepEqual(directives.filter(d => d.split(/\s/)[0] === name), [name + ' ' + sources]);
+}
+checkDirective('default-src', "'self'");
+checkDirective('script-src', "'self' 'unsafe-eval'");
+checkDirective('style-src', "'self' 'unsafe-inline' https://fonts.googleapis.com");
+checkDirective('font-src', 'https://fonts.gstatic.com');
+checkDirective('connect-src', "'self' wss://deep-mine.pontes.uk");
+checkDirective('worker-src', "'self' blob:");
+const scripts = html.match(/<script\b[^>]*>/gi) ?? [];
+assert.ok(scripts.length > 0);
+for (const script of scripts) {
+  const src = script.match(/\ssrc="(\/assets\/[\w.-]+\.js)"/);
+  assert.ok(src, 'Expected a bundled external script');
+  accessSync('/app/public' + src[1]);
+}
+accessSync('/app/public/sw.js');
+CLIENT_TEST
 docker run --rm --network none --entrypoint sh "$GAME_IMAGE" -ec '
   test "$(id -u)" != 0
   # Node links its own OpenSSL, independently of the Alpine packages.
