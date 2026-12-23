@@ -77,7 +77,7 @@ function checkDirective(name, sources) {
   assert.deepEqual(directives.filter(d => d.split(/\s/)[0] === name), [name + ' ' + sources]);
 }
 checkDirective('default-src', "'self'");
-checkDirective('script-src', "'self' 'unsafe-eval'");
+checkDirective('script-src', "'self'");
 checkDirective('style-src', "'self'");
 checkDirective('font-src', "'self'");
 checkDirective('connect-src', "'self' wss://deep-mine.pontes.uk");

@@ -458,10 +458,6 @@ try {
       },
       { secret: session.secret, confirmed: session.seq, token },
     );
-    const started = page.waitForEvent('console', {
-      predicate: (m) => m.text().includes('Deep Mine started'),
-      timeout: 45000,
-    });
     page.on('pageerror', (err) => console.error('[browser]', err.message));
     await page.goto(front);
     assert.equal(await page.locator('#splash').evaluate((el) => getComputedStyle(el).display), 'flex');
@@ -474,8 +470,14 @@ try {
         return faces.length > 0 && faces.every((face) => face.status === 'loaded');
       }, font), 'Failed to load ' + font);
     }
-    await page.locator('#play-btn').click();
-    await started;
+    const started = page.waitForEvent('console', {
+      predicate: (m) => m.text().includes('Deep Mine started'),
+      timeout: 45000,
+    });
+    await Promise.all([started, page.locator('#play-btn').click()]);
+    await page.locator('canvas:not(#game-canvas)').waitFor({ state: 'visible' });
+    assert.deepEqual(violations, [], 'CSP violations during startup');
+    console.log('PASS local fonts, animated splash, PixiJS canvas and startup under CSP');
     return page;
   }
   const seller = await launchPlayer(frontA, A, registration.token);

@@ -1,3 +1,5 @@
+// Install PixiJS v8's CSP-safe renderer implementations before Application.init().
+import 'pixi.js/unsafe-eval';
 import { Application } from 'pixi.js';
 import { Game } from './game/Game';
 
