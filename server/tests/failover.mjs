@@ -435,9 +435,15 @@ try {
     headless: true,
     args: ['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
   });
+  const violations = [];
   async function launchPlayer(front, session, token) {
     const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
-    await page.route('https://fonts.**', (route) => route.abort());
+    await page.exposeFunction('recordViolation', (directive) => violations.push(directive));
+    await page.addInitScript(() => {
+      document.addEventListener('securitypolicyviolation', (event) =>
+        window.recordViolation(event.effectiveDirective),
+      );
+    });
     await page.addInitScript(
       ({ secret, confirmed, token }) => {
         sessionStorage.setItem('deepmine_room_v1', JSON.stringify({ secret, confirmed, commands: [] }));
@@ -456,6 +462,10 @@ try {
     });
     page.on('pageerror', (err) => console.error('[browser]', err.message));
     await page.goto(front);
+    assert.equal(await page.locator('#splash').evaluate((el) => getComputedStyle(el).display), 'flex');
+    assert.ok(await page.locator('.badge-wrapper').evaluate((el) =>
+      el.getAnimations().some((animation) => animation.playState === 'running'),
+    ));
     await page.locator('#play-btn').click();
     await started;
     return page;
@@ -491,6 +501,7 @@ try {
     'PASS two Chromium clients, SELL ALL, committed receipt withheld, origin killed, automatic replay, stale socket fenced; gold=' +
       after.state.gold,
   );
+  assert.deepEqual(violations, [], 'CSP violations during startup, gameplay or reconnect');
   await browser.close();
   browser = null;
   await pool.end();

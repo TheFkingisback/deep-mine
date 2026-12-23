@@ -78,10 +78,17 @@ function checkDirective(name, sources) {
 }
 checkDirective('default-src', "'self'");
 checkDirective('script-src', "'self' 'unsafe-eval'");
-checkDirective('style-src', "'self' 'unsafe-inline' https://fonts.googleapis.com");
+checkDirective('style-src', "'self' https://fonts.googleapis.com");
 checkDirective('font-src', 'https://fonts.gstatic.com');
 checkDirective('connect-src', "'self' wss://deep-mine.pontes.uk");
+checkDirective('img-src', "'self' data: blob:");
+checkDirective('media-src', "'self' data:");
 checkDirective('worker-src', "'self' blob:");
+assert.doesNotMatch(html, /<style\b|\sstyle\s*=/i);
+const styles = [...html.matchAll(/<link\b[^>]*\bhref="(\/assets\/[\w.-]+\.css)"/gi)];
+assert.ok(styles.length, 'Expected bundled CSS');
+const css = styles.map(([, path]) => readFileSync('/app/public' + path, 'utf8')).join('\n');
+assert.match(css, /#splash\b/);
 const scripts = html.match(/<script\b[^>]*>/gi) ?? [];
 assert.ok(scripts.length > 0);
 for (const script of scripts) {
