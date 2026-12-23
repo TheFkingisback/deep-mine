@@ -78,8 +78,8 @@ function checkDirective(name, sources) {
 }
 checkDirective('default-src', "'self'");
 checkDirective('script-src', "'self' 'unsafe-eval'");
-checkDirective('style-src', "'self' https://fonts.googleapis.com");
-checkDirective('font-src', 'https://fonts.gstatic.com');
+checkDirective('style-src', "'self'");
+checkDirective('font-src', "'self'");
 checkDirective('connect-src', "'self' wss://deep-mine.pontes.uk");
 checkDirective('img-src', "'self' data: blob:");
 checkDirective('media-src', "'self' data:");
@@ -89,6 +89,13 @@ const styles = [...html.matchAll(/<link\b[^>]*\bhref="(\/assets\/[\w.-]+\.css)"/
 assert.ok(styles.length, 'Expected bundled CSS');
 const css = styles.map(([, path]) => readFileSync('/app/public' + path, 'utf8')).join('\n');
 assert.match(css, /#splash\b/);
+assert.doesNotMatch(html + css, /fonts\.(googleapis|gstatic)\.com/i);
+for (const family of ['bungee', 'fredoka']) {
+  accessSync('/app/public/fonts/' + family + '-OFL.txt');
+}
+const fonts = [...css.matchAll(/url\(["']?(\/fonts\/[\w.-]+\.woff2?)["']?\)/g)];
+assert.ok(fonts.length, 'Expected local web fonts');
+for (const [, path] of fonts) accessSync('/app/public' + path);
 const scripts = html.match(/<script\b[^>]*>/gi) ?? [];
 assert.ok(scripts.length > 0);
 for (const script of scripts) {

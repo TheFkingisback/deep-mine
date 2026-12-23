@@ -181,6 +181,8 @@ async function frontend(origin) {
             '.js': 'application/javascript',
             '.html': 'text/html',
             '.css': 'text/css',
+            '.woff': 'font/woff',
+            '.woff2': 'font/woff2',
             '.json': 'application/json',
             '.svg': 'image/svg+xml',
           }[extname(path)] ?? 'application/octet-stream',
@@ -466,6 +468,12 @@ try {
     assert.ok(await page.locator('.badge-wrapper').evaluate((el) =>
       el.getAnimations().some((animation) => animation.playState === 'running'),
     ));
+    for (const font of ['400 32px Bungee', '600 16px Fredoka', '700 16px Fredoka']) {
+      assert.ok(await page.evaluate(async (font) => {
+        const faces = await document.fonts.load(font, 'Deep Mine');
+        return faces.length > 0 && faces.every((face) => face.status === 'loaded');
+      }, font), 'Failed to load ' + font);
+    }
     await page.locator('#play-btn').click();
     await started;
     return page;
