@@ -70,11 +70,13 @@ export class LoadTest {
             const error = reply.messages?.find((m) => m.type === 'error');
             if (error) throw Error(error.message);
             this.latencies.push(performance.now() - sent);
+            return reply.messages;
           };
           await exchange({ type: 'hello', secret: randomBytes(32).toString('hex') }, 'hello');
-          await command({ type: 'join_quick_play' });
+          const match = (await command({ type: 'join_quick_play' }))?.find(m => m.type === 'match_joined');
+          if (!match) throw Error('Missing spawn position');
           while (!this.stopped && performance.now() - start < this.config.testDurationMs) {
-            await command({ type: 'move', x: 100 + index, y: 1, seq });
+            await command({ type: 'move', x: match.spawnX, y: match.spawnY, seq });
             await sleep(1000 / this.config.actionsPerSecond);
           }
           if (!this.stopped) await command({ type: 'leave_match' });

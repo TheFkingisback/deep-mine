@@ -88,6 +88,17 @@ LANGUAGE sql AS $$
     )))
 $$;
 
+-- Generated terrain is solid. Only a destroyed block in this room can be entered.
+-- Clients may also report their current position (including the initial spawn).
+CREATE OR REPLACE FUNCTION dm_can_step(target_room text, origin jsonb, new_x integer, new_y integer)
+RETURNS boolean LANGUAGE sql STABLE STRICT AS $$
+  SELECT CASE abs(new_x-(origin->>'x')::integer) + abs(new_y-(origin->>'y')::integer)
+    WHEN 0 THEN true
+    WHEN 1 THEN EXISTS (SELECT FROM dm_blocks WHERE room=target_room AND x=new_x AND y=new_y AND hp=0)
+    ELSE false
+  END
+$$;
+
 -- A normal move, its delivery receipt and room notification commit in one round trip.
 -- A null result sends exceptional cases through the ordinary command/replay handler.
 CREATE OR REPLACE FUNCTION dm_try_move(
@@ -112,7 +123,9 @@ BEGIN
     AND expires>now() AND last_seq=next_seq-1 AND room IS NOT NULL FOR UPDATE;
   IF NOT FOUND OR session_row.state IS NULL THEN RETURN NULL; END IF;
   depth_limit := (depth_limits->>(session_row.state#>>'{equipment,helmet}'))::integer;
-  IF (session_row.state->>'lives')::integer <= 0 OR depth_limit IS NULL OR new_y>depth_limit THEN
+  IF (session_row.state->>'lives')::integer <= 0 OR depth_limit IS NULL OR new_y>depth_limit
+     OR new_x NOT BETWEEN 0 AND 1999 OR new_y NOT BETWEEN 0 AND 10000
+     OR dm_can_step(session_row.room,session_row.state->'position',new_x,new_y) IS NOT TRUE THEN
     RETURN NULL;
   END IF;
   UPDATE dm_rooms SET revision=revision+1,touched=now() WHERE id=session_row.room

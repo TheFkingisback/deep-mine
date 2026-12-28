@@ -1,4 +1,5 @@
-import { PlayerState, EquipmentSlot, EquipmentTier, ItemType } from '@shared/types';
+import { BlockType, PlayerState, EquipmentSlot, EquipmentTier, ItemType } from '@shared/types';
+import { movement } from '../movement.js';
 import { MAX_PLAYERS_PER_SHARD, PLAYER_DISCONNECT_GRACE, CHUNK_SAVE_INTERVAL } from '@shared/constants';
 import { ClientMessage, ServerMessage, ConnectedPlayer } from '../types.js';
 import { GameLoop } from './GameLoop.js';
@@ -212,7 +213,9 @@ export class Shard {
   }
 
   private handleMove(player: ShardPlayer, x: number, y: number): ServerMessage[] {
-    const oldPos = { ...player.state.position };
+    const kind = movement(player.state, x, y);
+    if (kind === 'invalid' || (kind === 'step' && this.worldManager.getBlock(x, y)?.type !== BlockType.EMPTY))
+      return [{ type: 'error', code: 'INVALID_ACTION', message: 'Invalid position' }];
     player.state.position = { x, y };
 
     // Update max depth

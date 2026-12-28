@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { clearBlock, mineDrop } from './mining.mjs';
 import { randomBytes } from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -257,15 +258,55 @@ try {
   const singlePlayer = await wire(singlePort);
   const [soloRoom] = await singlePlayer.cmd({ type: 'create_match', matchName: 'Single copy', secret: true });
   assert.ok(soloRoom.matchId);
-  await singlePlayer.cmd({ type: 'move', x: soloRoom.spawnX, y: 1, seq: 0 });
+  const x = soloRoom.spawnX, side = x < 1000 ? 1 : -1;
+  const step = (x, y) => ({ type: 'move', x, y, seq: 0 });
+  const invalidMove = [{ type: 'error', code: 'INVALID_ACTION', message: 'Invalid position' }];
+  pool = new pg.Pool({ connectionString: env.DATABASE_URL });
+  await pool.query('INSERT INTO dm_blocks(room,x,y,hp) VALUES ($1,$2,1,1),($1,$2,2,0)',
+    [soloRoom.matchId, x + side]);
+  const [before] = await singlePlayer.cmd({ type: 'request_world_state' });
+  for (const target of [
+    step(x, 50), step(x, 2), step(x + side, 1), step(x + side, 2), step(x + 2 * side, 1),
+    step(-1, 1), step(2000, 1), step(x, 51), step(x, '2'), step(x, true), step(x, null), step(x, 1.5),
+  ]) assert.deepEqual(await singlePlayer.cmd(target), invalidMove);
+  const [remoteDig] = await singlePlayer.cmd({ type: 'dig', x, y: 50, seq: 0, timestamp: Date.now() });
+  assert.equal(remoteDig.message, 'Block out of reach');
+  assert.deepEqual(await singlePlayer.cmd({ type: 'request_world_state' }), [before]);
+  const teleport = step(x, 50);
+  assert.deepEqual(await singlePlayer.cmd(teleport), invalidMove);
   const soloResumed = await wire(singlePort, singlePlayer.secret);
   assert.equal(soloResumed.hello.match.matchId, soloRoom.matchId);
   assert.equal(soloResumed.hello.seq, singlePlayer.seq);
+  assert.deepEqual(soloResumed.hello.match.state, soloRoom.state);
+  soloResumed.ws.send(JSON.stringify({ seq: soloResumed.seq, command: teleport }));
+  assert.deepEqual((await soloResumed.take(m => m.type === 'ack')).messages, invalidMove);
+  assert.deepEqual(await soloResumed.cmd({ type: 'request_world_state' }), [before]);
+  await clearBlock(soloResumed.cmd, x, 2);
+  assert.deepEqual(await soloResumed.cmd(step(x, 2)), []);
+  // The starter rope has no checkpoint slots. Equip the first rope that has one.
+  await pool.query("UPDATE dm_sessions SET state=jsonb_set(state,'{equipment,rope}','3') WHERE id=$1",
+    [soloRoom.playerId]);
+  const [checkpoint] = await soloResumed.cmd({ type: 'set_checkpoint', depth: 2 });
+  assert.equal(checkpoint.state.maxDepthReached, 2);
+  await soloResumed.cmd({ type: 'go_surface' });
+  assert.deepEqual(await soloResumed.cmd(step(x, 2)), invalidMove, 'no jump even to an open block');
+  const [returned] = await soloResumed.cmd({ type: 'descend', checkpoint: 2 });
+  assert.deepEqual(returned.state.position, { x, y: 2 });
+  // Simulate an origin whose DB still has the pre-migration movement function.
+  await pool.query('ALTER FUNCTION dm_can_step(text,jsonb,integer,integer) RENAME TO dm_step_unavailable');
+  try {
+    assert.deepEqual(await soloResumed.cmd(teleport), invalidMove);
+    assert.deepEqual(await soloResumed.cmd(step(x, 3)), invalidMove);
+    assert.deepEqual(await soloResumed.cmd(step(x + side, 2)), []);
+    assert.deepEqual(await soloResumed.cmd(step(x + side, 1)), invalidMove, 'partially damaged block');
+  } finally {
+    await pool.query('ALTER FUNCTION dm_step_unavailable(text,jsonb,integer,integer) RENAME TO dm_can_step');
+  }
+  console.log('PASS movement rejects teleports and solid terrain, preserves receipts and allows mined steps and checkpoints');
   soloResumed.ws.terminate();
   singlePlayer.ws.terminate();
   singleOrigin.kill();
   console.log('PASS async single-copy readiness, room command and WebSocket receipt recovery');
-  pool = new pg.Pool({ connectionString: env.DATABASE_URL });
   await docker(
     'exec',
     primary.name,
@@ -398,26 +439,11 @@ try {
   );
   await A.cmd({ type: 'chat', message: 'Across origins' });
   await B.take((m) => m.type === 'chat_message' && m.message === 'Across origins');
-  let drop, excavated;
-  const x0 = match.spawnX;
-  for (let i = 0; i < 100 && !drop; i++) {
-    const x = Math.min(1999, Math.max(0, x0 + (x0 > 1850 ? -i : i)));
-    await A.cmd({ type: 'move', x, y: 1, seq: i });
-    for (let hit = 0; hit < 8; hit++) {
-      await A.cmd({ type: 'dig', x, y: 2, seq: hit, timestamp: Date.now() });
-      const [world] = await A.cmd({ type: 'request_world_state' });
-      if (world.destroyedBlocks.some((p) => p.x === x && p.y === 2)) {
-        excavated = { x, y: 2 };
-        drop = world.drops[0];
-        break;
-      }
-    }
-  }
-  assert.ok(drop, 'server generated a collectable drop');
+  const drop = await mineDrop(A.cmd, match.spawnX);
+  const excavated = drop.position;
   await B.take((m) => m.type === 'block_destroyed' && m.x === excavated.x && m.y === excavated.y);
   const [friendWorld] = await B.cmd({ type: 'request_world_state' });
   assert.ok(friendWorld.drops.some((item) => item.itemId === drop.itemId));
-  await A.cmd({ type: 'move', ...drop.position, seq: 0 });
   const [collected] = await A.cmd({ type: 'collect_item', seq: 0, itemId: drop.itemId });
   assert.ok(collected.success);
   const [forged] = await A.cmd({ type: 'inventory_sync', gold: 5000, items: [] });

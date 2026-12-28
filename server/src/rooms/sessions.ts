@@ -222,7 +222,10 @@ export async function execute(id: string, epoch: string, seq: number, msg: Clien
   if (msg.type === 'move' && Number.isSafeInteger(seq) && seq > 0 && seq <= 2147483647 &&
       isValidCoordinate(msg.x, msg.y) && msg.x < CHUNK_WIDTH) {
     const { rows: [move] } = await pool.query<{room: string | null}>(
-      'SELECT dm_try_move($1,$2,$3,$4,$5,$6,$7,true) AS room',
+      // An older schema has an unchecked dm_try_move. Use play() until the
+      // migration installs the step predicate and the guarded function together.
+      `SELECT CASE WHEN to_regprocedure('dm_can_step(text,jsonb,integer,integer)') IS NOT NULL
+        THEN dm_try_move($1,$2,$3,$4,$5,$6,$7,true) END AS room`,
       [id, epoch, seq, msg.x, msg.y, helmetDepthLimits, requireSyncReplica],
     );
     if (move.room) return { room: move.room, replies: [], replayed: false };

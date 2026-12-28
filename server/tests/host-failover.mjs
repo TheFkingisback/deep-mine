@@ -144,6 +144,10 @@ try {
   await wait(() => receipts.has(1), 'initial match');
   const match = receipts.get(1).frame.messages.find(m => m.type === 'match_joined');
   assert.ok(match?.playerId && match.matchId);
+  // The failover drill needs a cleared shaft for each subsequent committed step.
+  await sql('fkb1', `INSERT INTO dm_blocks(room,x,y,hp)
+    SELECT room,(state#>>'{position,x}')::integer,depth,0 FROM dm_sessions
+    CROSS JOIN generate_series(2,4) depth WHERE room IS NOT NULL`, 'deepmine');
   let seq = 1;
   for (const [dead, survivor, y] of [['fkb2','fkb1',1], ['fkb1','fkb2',2], ['fkb2','fkb1',3]]) {
     await wait(async () => {

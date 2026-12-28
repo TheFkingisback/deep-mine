@@ -20,7 +20,7 @@ import { createRNG } from '@shared/world-gen';
 import { rollEvent, applyEvent } from '@shared/events';
 import { calculateFullExplosion } from '@shared/tnt';
 import { addItem } from '@shared/inventory';
-import { BLOCK_SIZE } from '@shared/constants';
+import { BLOCK_SIZE, CHUNK_WIDTH } from '@shared/constants';
 import { audioManager } from '../../audio/AudioManager';
 import type { Connection } from '../../networking/Connection';
 import type { MessageHandler } from '../../networking/MessageHandler';
@@ -182,28 +182,25 @@ export class MiningScene {
     const targetX = this.playerState.position.x + dx;
     const targetY = this.playerState.position.y + dy;
 
+    if (targetX < 0 || targetX >= CHUNK_WIDTH || targetY < 1 ||
+        targetY > getMaxDepth(this.playerState.equipment.helmet)) return;
+
     // Get the block at target position
     const blockKey = `${targetX},${targetY}`;
     const block = this.worldBlocks.get(blockKey);
 
     // If empty space, move player there
-    if (!block || block.type === BlockType.EMPTY) {
+    if (this.destroyedBlockKeys.has(blockKey) || block?.type === BlockType.EMPTY) {
       console.log(`Moving player from (${this.playerState.position.x}, ${this.playerState.position.y}) to (${targetX}, ${targetY})`);
       this.playerState.position.x = targetX;
       this.playerState.position.y = targetY;
-      this.applyGravity();
       this.sendMove();
+      this.applyGravity();
       this.renderWorld();
       return;
     }
 
-    // If there's a block, dig it
-    // Check depth limit
-    const maxDepth = getMaxDepth(this.playerState.equipment.helmet);
-    if (targetY > maxDepth) {
-      console.log(`Too deep! (depth: ${targetY}, max: ${maxDepth})`);
-      return;
-    }
+    if (!block) return;
 
     if (this.connection) {
       this.sendDig(targetX,targetY);
@@ -426,8 +423,7 @@ export class MiningScene {
         blockColor
       ));
 
-      // Apply gravity — if another player digs the block below us, we should fall
-      if (msg.actor===this.playerState.id) { this.applyGravity(); this.sendMove(); }
+      // The frame loop applies gravity once the dig receipt has arrived.
       this.renderWorld();
     });
 
@@ -904,6 +900,7 @@ export class MiningScene {
         phase.destroyedBlocks.forEach(pos => {
           const key = `${pos.x},${pos.y}`;
           this.worldBlocks.delete(key);
+          this.destroyedBlockKeys.add(key);
 
           // Update chunks
           const chunkY = Math.floor(pos.y / 32);
@@ -1329,38 +1326,20 @@ export class MiningScene {
    * Apply gravity to player.
    */
   private applyGravity(): void {
-    // Safety: clamp player above surface
-    if (this.playerState.position.y < 1) {
-      this.playerState.position.y = 1;
+    const { position, equipment } = this.playerState;
+    // Wait for authoritative updates (e.g. a blast) and keep long falls out of the outbox.
+    if (this.connection && (!this.connection.isConnected || this.connection.hasPendingCommands)) return;
+    if (position.y < 1) {
+      position.y = 1;
+      this.connection?.send({ type: 'descend', checkpoint: null });
       return;
     }
-
-    // Check if block below player is empty
-    const belowX = this.playerState.position.x;
-    const belowY = this.playerState.position.y + 1;
-    const belowKey = `${belowX},${belowY}`;
-    const belowBlock = this.worldBlocks.get(belowKey);
-
-    if (!belowBlock || belowBlock.type === BlockType.EMPTY) {
-      // Player falls (snap down instantly)
-      let newY = this.playerState.position.y;
-
-      // Find first non-empty block below
-      for (let y = this.playerState.position.y + 1; y < this.playerState.position.y + 10; y++) {
-        const checkKey = `${belowX},${y}`;
-        const checkBlock = this.worldBlocks.get(checkKey);
-
-        if (checkBlock && checkBlock.type !== BlockType.EMPTY) {
-          newY = y - 1;
-          break;
-        }
-        newY = y;
-      }
-
-      if (newY !== this.playerState.position.y) {
-        console.log(`Player fell from ${this.playerState.position.y} to ${newY}`);
-        this.playerState.position.y = newY;
-      }
+    const limit = Math.min(getMaxDepth(equipment.helmet), position.y + (this.connection ? 1 : 9));
+    while (position.y < limit) {
+      const key = position.x + ',' + (position.y + 1);
+      if (!this.destroyedBlockKeys.has(key) && this.worldBlocks.get(key)?.type !== BlockType.EMPTY) break;
+      position.y++;
+      this.sendMove();
     }
   }
 

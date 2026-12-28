@@ -1,5 +1,6 @@
 // Run only through loopback forwards to the synthetic TLS origins.
 import assert from 'node:assert/strict';
+import { clearBlock, mineDrop } from './mining.mjs';
 import https from 'node:https';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
@@ -187,25 +188,11 @@ async function exercise() {
   await friend.send({ type: 'join_match', matchId: room.matchId });
   await seller.send({ type: 'chat', message: id });
   await friend.take((f) => f.type === 'chat_message' && f.message === id);
-  let drop, excavated;
-  for (let i = 0; i < 60 && !drop; i++) {
-    const x = room.spawnX + (room.spawnX > 1850 ? -i : i);
-    await seller.send({ type: 'move', x, y: 1, seq: i });
-    for (let hit = 0; hit < 8 && !drop; hit++) {
-      await seller.send({ type: 'dig', x, y: 2, seq: hit, timestamp: Date.now() });
-      const [world] = await seller.send({ type: 'request_world_state' });
-      drop = world.drops[0];
-      if (world.destroyedBlocks.some((k) => k.x === x && k.y === 2)) {
-        excavated = { x, y: 2 };
-        break;
-      }
-    }
-  }
-  assert.ok(drop, 'Missing mined item');
+  const drop = await mineDrop(seller.send, room.spawnX);
+  const excavated = drop.position;
   await friend.take((f) => f.type === 'block_destroyed' && f.x === excavated.x && f.y === excavated.y);
   const [friendWorld] = await friend.send({ type: 'request_world_state' });
   assert.ok(friendWorld.drops.some((item) => item.itemId === drop.itemId));
-  await seller.send({ type: 'move', ...drop.position, seq: 0 });
   assert.ok((await seller.send({ type: 'collect_item', itemId: drop.itemId, seq: 0 }))[0].success);
   await seller.send({ type: 'go_surface' });
   const sale = { type: 'sell', items: [{ itemType: drop.itemType, quantity: 1 }] };
@@ -396,6 +383,7 @@ try {
     if (process.env.DM_TEST_RETURN_WRITE === '1') {
       const guest = await player(a);
       const [mine] = await guest.send({ type: 'play_solo' });
+      await clearBlock(guest.send, mine.spawnX, 2);
       const move = { type: 'move', x: mine.spawnX, y: 2, seq: 0 };
       const response = await guest.send(move);
       guest.ws.close();

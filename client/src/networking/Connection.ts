@@ -50,6 +50,9 @@ export class Connection {
   get isConnected() {
     return this.connected;
   }
+  get hasPendingCommands() {
+    return this.outbox.commands.length > 0;
+  }
   private save() {
     sessionStorage.setItem(key, JSON.stringify(this.outbox));
   }
@@ -173,18 +176,9 @@ export class Connection {
     this.ws!.send(JSON.stringify({ seq: this.outbox.confirmed + 1, command: this.outbox.commands[0] }));
   }
   send(command: ClientMessage) {
-    // A queued movement may be superseded only before it is sent.
-    const last = this.outbox.commands.length - 1;
-    if (
-      command.type === 'move' &&
-      last >= (this.inFlight ? 1 : 0) &&
-      this.outbox.commands[last]?.type === 'move'
-    ) {
-      this.outbox.commands[last] = command;
-    } else {
-      if (!this.connected && (command.type === 'move' || command.type === 'dig')) return;
-      this.outbox.commands.push(command);
-    }
+    // Every step depends on the preceding position, including during replay.
+    if (!this.connected && (command.type === 'move' || command.type === 'dig')) return;
+    this.outbox.commands.push(command);
     this.save();
     this.flush();
   }

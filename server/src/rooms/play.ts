@@ -23,6 +23,7 @@ import {
   sanitizeChatMessage,
 } from '@shared/validation';
 import { broadcast } from './database.js';
+import { movement } from '../movement.js';
 import type { Room } from './sessions.js';
 
 const terrain = new Map<string, ChunkData>();
@@ -142,12 +143,15 @@ export async function play(
       return [];
     }
     case 'move': {
-      if (
-        !isValidCoordinate(msg.x, msg.y) ||
-        msg.x >= CHUNK_WIDTH ||
-        msg.y > getMaxDepth(state.equipment.helmet)
-      )
-        return invalid('Invalid position');
+      const kind = movement(state, msg.x, msg.y);
+      if (kind === 'invalid') return invalid('Invalid position');
+      if (kind === 'step') {
+        const open = await db.query(
+          'SELECT 1 FROM dm_blocks WHERE room=$1 AND x=$2 AND y=$3 AND hp=0',
+          [room.id, msg.x, msg.y],
+        );
+        if (!open.rowCount) return invalid('Invalid position');
+      }
       state.position = { x: msg.x, y: msg.y };
       state.isOnSurface = msg.y === 0;
       state.maxDepthReached = Math.max(state.maxDepthReached, msg.y);

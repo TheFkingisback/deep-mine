@@ -22,6 +22,14 @@ O HAProxy inicia com UID 99 e GID 65532. Na primeira atualização, preserve as 
 
 Com a outra origem saudável, drene o conector local e retire os contêineres antigos do balanceador, inclusive cópias renomeadas com reinício automático. Atualize `BALANCER_IMAGE` e aplique `docker compose -f compose.yml -f edge.yml --profile edge up -d --no-deps --wait balancer`. Confira `/ready` com o cabeçalho `Host: deep-mine.pontes.uk` no endereço VPN da origem, porta 19003, e pelo socket `bridge/game.sock` antes de reativar o conector. Valide a prontidão pública antes de avançar à próxima origem.
 
+## Validação de movimento durante a atualização
+
+O comando `move` aceita a posição atual ou um passo ortogonal para um bloco destruído na mesma sala. A gravidade envia um passo por vez. As ações `go_surface` e `descend` continuam responsáveis pelo uso da corda.
+
+Em uma instalação com o esquema anterior, a nova aplicação ignora a versão antiga de `dm_try_move` e valida o passo na transação normal da sala. Até as duas origens executarem a nova aplicação, uma origem antiga ainda pode aceitar movimentos inválidos. Reverter para o binário anterior reabre essa falha.
+
+Para ativar a otimização SQL, use `node scripts/migrate.mjs` da imagem validada com a credencial de migração da aplicação no escritor ativo, em coordenação com Sentinel-Infrastructure. A migração instala `dm_can_step` e substitui `dm_try_move` na mesma transação. A presença de `dm_can_step` habilita o caminho rápido automaticamente. Preserve essa atomicidade em restaurações e atualizações. A conta de execução do jogo continua sem permissões de DDL.
+
 ## Produção em 27/11/2026
 
 O jogo atende pela **FKB1 e pela FKB2**. O primário do PostgreSQL está na FKB1. A FKB2 mantém a réplica física `fkb2_production`. Uma ação é confirmada depois de a réplica aplicá-la. Se o banco de uma das FKBs ficar indisponível, novas gravações aguardam a recuperação da réplica ou a promoção com recomposição da redundância.
