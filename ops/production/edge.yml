@@ -22,9 +22,13 @@ services:
     restart: unless-stopped
   connector:
     profiles: [edge]
-    image: ${CONNECTOR_IMAGE:-cloudflare/cloudflared@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6}
+    image: ${CONNECTOR_IMAGE:?}
+    pull_policy: never
     user: "65532:65532"
-    command: [tunnel, --no-autoupdate, --protocol, http2, run, --token-file, /run/tunnel-token]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: [tunnel, --no-autoupdate, --protocol, http2, --metrics, "127.0.0.1:20241", run, --token-file, /run/tunnel-token]
     volumes:
       - ./secret/tunnel-token:/run/tunnel-token:ro
     networks:

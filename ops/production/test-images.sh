@@ -1,6 +1,16 @@
 #!/bin/sh
 # Check the final images, including packages bundled outside the app lockfiles.
 set -eu
+# The connector is a static binary with no shell or package manager.
+test "$(docker image inspect -f '{{.Config.User}}' "${CONNECTOR_IMAGE:?}")" = 65532:65532
+run_connector() {
+  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    "$CONNECTOR_IMAGE" "$@"
+}
+run_connector version
+help=$(run_connector tunnel --no-autoupdate --protocol http2 --metrics 127.0.0.1:20241 run --help)
+printf '%s\n' "$help" | grep -q -- '--token-file'
+
 for image in "${GAME_IMAGE:?}" "${SITE_IMAGE:?}" "${BALANCER_IMAGE:?}"; do
   docker run --rm --network none --entrypoint sh "$image" -ec '
     check_version() {

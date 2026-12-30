@@ -1,0 +1,24 @@
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local
+WORKDIR /src
+ADD --checksum=sha256:e3d378cd68010c3f911b9ca33b3b3ea434de21ad5b0863ed5ceecaa311247a4a \
+    https://codeload.github.com/cloudflare/cloudflared/tar.gz/refs/tags/2026.12.2 /cloudflared.tar.gz
+# Preserve the TLS compatibility patch shipped in Cloudflare's 2026.12.2 Dockerfile.
+RUN tar -xzf /cloudflared.tar.gz --strip-components=1 && \
+    git -C "$(go env GOROOT)" apply /src/.ci/patches/go-1.27.5-tls-no-sig-algs-cert.patch
+
+# CVE-2026-162188. Check the linked module, including its version, before packaging.
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    go get go.opentelemetry.io/otel/exporters/otlp/otlptrace@v1.48.0 && \
+    go build -mod=readonly -trimpath -ldflags="-s -w -X main.Version=2026.12.2 -X github.com/cloudflare/cloudflared/metrics.Runtime=virtual" \
+        -o /cloudflared ./cmd/cloudflared && \
+    go mod verify && \
+    go version -m /cloudflared | awk '$1=="dep" && $2=="go.opentelemetry.io/otel/exporters/otlp/otlptrace" && $3=="v1.48.0" {print; ok=1} END {exit !ok}'
+
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=build /cloudflared /usr/local/bin/cloudflared
+USER 65532:65532
+ENV NO_AUTOUPDATE=true
+ENTRYPOINT ["cloudflared"]
+CMD ["version"]

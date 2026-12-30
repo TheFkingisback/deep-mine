@@ -2,17 +2,22 @@
 
 ## Imagens de produção
 
-Na raiz da revisão a publicar, construa e confira as três imagens em cada origem.
+Na raiz da revisão a publicar, construa uma vez na EDU cada imagem alterada. Para as demais, use os IDs já validados da revisão correspondente. Transfira as mesmas imagens testadas às duas origens com `docker save` e `docker load` e confira os IDs após a carga.
 
 ```sh
-docker build -f server/Dockerfile -t deep-mine:release .
-docker build -t deep-mine-site:release - < ops/production/Dockerfile.site
-docker build -t deep-mine-balancer:release - < ops/production/Dockerfile.balancer
+export DOCKER_BUILDKIT=1
+docker buildx build --load -f server/Dockerfile -t deep-mine:release .
+docker buildx build --load -t deep-mine-site:release - < ops/production/Dockerfile.site
+docker buildx build --load -t deep-mine-balancer:release - < ops/production/Dockerfile.balancer
+docker buildx build --load -t deep-mine-connector:release - < ops/production/Dockerfile.connector
 export GAME_IMAGE=$(docker image inspect -f '{{.Id}}' deep-mine:release)
 export SITE_IMAGE=$(docker image inspect -f '{{.Id}}' deep-mine-site:release)
 export BALANCER_IMAGE=$(docker image inspect -f '{{.Id}}' deep-mine-balancer:release)
+export CONNECTOR_IMAGE=$(docker image inspect -f '{{.Id}}' deep-mine-connector:release)
 ops/production/test-images.sh
 ```
+
+O conector exige `CONNECTOR_IMAGE` local. O build verifica a versão de `otlptrace` no executável para evitar regressão da CVE-2026-162188. Para atualizar apenas o túnel, preserve o ID anterior e o `edge.yml` para reversão. Com a outra origem saudável, atualize `CONNECTOR_IMAGE` no `.env` e aplique `docker compose -f compose.yml -f edge.yml --profile edge up -d --no-deps --wait connector`. Comece na FKB1. Confirme conexões ativas no túnel, o `/ready` local na porta 19003 com o Host do jogo e o `/ready` público antes de repetir na FKB2. Em caso de falha, restaure a configuração anterior, reaplique o conector e interrompa a sequência.
 
 Na origem, execute também `SITE_CONFIG=/srv/deep-mine-production/site.conf ops/production/test-images.sh` com acesso de leitura ao arquivo. Sem essa variável, o teste usa o modelo do repositório preenchido para a FKB1. A verificação com `nginx -t` aceita o endereço VPN dentro da rede isolada do contêiner de teste, sem ocupar a porta do serviço ativo.
 
