@@ -79,6 +79,14 @@ BALANCER_TEST
 docker run --rm -i --network none --entrypoint node "$GAME_IMAGE" --input-type=module <<'CLIENT_TEST'
 import assert from 'node:assert/strict';
 import { readFileSync, accessSync } from 'node:fs';
+import { createRequire } from 'node:module';
+// Check the dependency resolved by the deployed server after npm prune.
+const require = createRequire('/app/server/dist/main.js');
+const { version } = require('ws/package.json');
+assert.match(version, /^8\.\d+\.\d+$/);
+const [, minor, patch] = version.split('.').map(Number);
+assert.ok(minor > 23 || (minor === 23 && patch >= 2), `ws ${version} is vulnerable to CVE-2026-162252 and CVE-2026-162253`);
+console.log('ws', version);
 const html = readFileSync('/app/public/index.html', 'utf8');
 const policies = [...html.matchAll(/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/gi)];
 assert.equal(policies.length, 1);
